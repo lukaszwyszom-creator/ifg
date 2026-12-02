@@ -1,168 +1,152 @@
 {
   "schema": 1,
+  "gwo": "0018",
+  "layout_source": "IFG_invoice_layout_APPROVED.png (read-only visual contract)",
   "coordinate_space": {
     "width": 1024,
     "height": 1536
   },
   "layout_locked": true,
   "fields": {
+    "document_title": {
+      "rect": [118, 380, 720, 412],
+      "style": "serif_bold_36_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "invoice_type → FAKTURA VAT | FAKTURA KORYGUJĄCA",
+      "note": "Runtime-only; underlay title ink cleared in 0017B1. Rect is code constant _DOC_TITLE_RECT."
+    },
     "invoice_number": {
-      "rect": [
-        118,
-        444,
-        330,
-        481
-      ],
-      "style": "serif_26_navy"
+      "rect": [118, 444, 330, 481],
+      "style": "serif_26_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "InvoiceResponse.number_local"
     },
     "issue_date": {
-      "rect": [
-        118,
-        562,
-        280,
-        590
-      ],
-      "style": "serif_bold_20_navy"
+      "rect": [118, 562, 280, 590],
+      "style": "serif_bold_20_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "InvoiceResponse.issue_date → DD.MM.YYYY"
     },
     "sale_date": {
-      "rect": [
-        332,
-        562,
-        492,
-        590
-      ],
-      "style": "serif_bold_20_navy"
+      "rect": [332, 562, 492, 590],
+      "style": "serif_bold_20_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "InvoiceResponse.sale_date → DD.MM.YYYY"
     },
     "due_date": {
-      "rect": [
-        552,
-        562,
-        712,
-        590
-      ],
-      "style": "serif_bold_20_navy"
+      "rect": [552, 562, 712, 590],
+      "style": "serif_bold_20_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "InvoiceResponse.due_date → DD.MM.YYYY"
     },
     "payment_method": {
-      "rect": [
-        760,
-        562,
-        930,
-        590
-      ],
-      "style": "serif_bold_20_navy"
+      "rect": [760, 562, 930, 590],
+      "style": "serif_bold_20_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "InvoiceResponse.payment_method → label map"
     },
     "bank_account": {
-      "rect": [
-        118,
-        632,
-        500,
-        662
-      ],
-      "style": "serif_bold_19_navy"
+      "rect": [118, 632, 500, 662],
+      "style": "serif_bold_19_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "seller_bank_account (company) formatted"
     },
     "seller_name": {
-      "rect": [
-        118,
-        745,
-        455,
-        807
-      ],
+      "rect": [118, 745, 455, 807],
       "style": "serif_bold_21_navy",
-      "max_lines": 2
+      "align": "left",
+      "overflow": "wrap",
+      "max_lines": 2,
+      "data_source": "seller_snapshot.name"
     },
     "seller_address": {
-      "rect": [
-        118,
-        811,
-        455,
-        862
-      ],
+      "rect": [118, 811, 455, 862],
       "style": "serif_19_navy",
-      "max_lines": 2
+      "align": "left",
+      "overflow": "wrap",
+      "max_lines": 2,
+      "data_source": "seller_snapshot address lines"
     },
     "seller_nip": {
-      "rect": [
-        118,
-        866,
-        455,
-        898
-      ],
-      "style": "serif_19_navy"
+      "rect": [118, 866, 455, 898],
+      "style": "serif_19_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "seller_snapshot.nip → 'NIP: …'"
     },
     "buyer_name": {
-      "rect": [
-        546,
-        745,
-        986,
-        808
-      ],
+      "rect": [546, 745, 986, 808],
       "style": "serif_bold_20_navy",
-      "max_lines": 2
+      "align": "left",
+      "overflow": "wrap",
+      "max_lines": 2,
+      "data_source": "buyer_snapshot.name"
     },
     "buyer_address": {
-      "rect": [
-        546,
-        811,
-        986,
-        862
-      ],
+      "rect": [546, 811, 986, 862],
       "style": "serif_19_navy",
-      "max_lines": 2
+      "align": "left",
+      "overflow": "wrap",
+      "max_lines": 2,
+      "data_source": "buyer_snapshot address lines"
     },
     "buyer_nip": {
-      "rect": [
-        546,
-        866,
-        986,
-        898
-      ],
-      "style": "serif_19_navy"
+      "rect": [546, 866, 986, 898],
+      "style": "serif_19_navy",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "buyer_snapshot.nip → 'NIP: …'"
     },
     "items": {
-      "rect": [
-        118,
-        990,
-        999,
-        1094
-      ],
-      "type": "table_rows"
+      "rect": [118, 990, 999, 1094],
+      "type": "table_rows",
+      "overflow": "paginate",
+      "data_source": "InvoiceResponse.items (paginator PR#6)",
+      "columns": ["lp", "name", "qty", "unit", "cnet", "cbru", "vat", "vnet", "kvat", "vbru"]
     },
     "vat_summary": {
-      "rect": [
-        118,
-        1216,
-        633,
-        1278
-      ],
-      "type": "vat_rows"
+      "rect": [118, 1216, 633, 1278],
+      "type": "vat_rows",
+      "overflow": "fixed_rows",
+      "fixed_rates": ["23%", "5%", "0%", "zw."],
+      "value_columns": ["net", "vat", "gross"],
+      "missing_rate_policy": "0,00",
+      "data_source": "_vat_summary_rows → _locked_vat_rows_fixed"
     },
     "amount_due": {
-      "rect": [
-        780,
-        1222,
-        987,
-        1272
-      ],
+      "rect": [780, 1222, 987, 1272],
       "style": "serif_bold_28_navy",
-      "align": "right"
+      "align": "right",
+      "overflow": "shrink_font",
+      "data_source": "remaining_amount if set else total_gross"
     },
     "ksef_number": {
-      "rect": [
-        208,
-        1410,
-        800,
-        1460
-      ],
-      "style": "serif_bold_18_brown"
+      "rect": [208, 1410, 800, 1460],
+      "style": "serif_bold_18_brown",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "ksef_reference_number → 'KSEF: …'"
     },
     "ksef_qr": {
-      "rect": [
-        820,
-        1360,
-        990,
-        1518
-      ],
-      "type": "image"
+      "rect": [820, 1360, 990, 1518],
+      "type": "image",
+      "overflow": "fit",
+      "data_source": "ksef_qr.build_invoice_verification_url + render_qr_png_data_uri"
+    },
+    "page_number": {
+      "rect": null,
+      "css": "left:18mm; bottom:8mm",
+      "style": "8pt brown",
+      "align": "left",
+      "overflow": "clip",
+      "data_source": "paginator page_index / page_count → 'Strona N / M'"
     }
   }
 }

@@ -217,6 +217,37 @@ def _stained_glass_html(mod: dict[str, Any]) -> str:
            object-position:{crop_x:.1f}% {crop_y:.1f}%;"/>
     </div>"""
 
+# APPROVED underlay VAT chrome: fixed rate labels — runtime paints values only into these rows.
+_LOCKED_VAT_RATE_ORDER: tuple[str, ...] = ("23%", "5%", "0%", "zw.")
+
+
+def _locked_vat_rows_fixed(
+    rows: list[tuple[str, Decimal, Decimal, Decimal]],
+) -> list[tuple[str, Decimal, Decimal, Decimal]]:
+    """Expand/aggregate to APPROVED fixed rates; missing → 0,00. No extra rows."""
+    zero = Decimal("0.00")
+    buckets: dict[str, list[Decimal]] = {
+        label: [zero, zero, zero] for label in _LOCKED_VAT_RATE_ORDER
+    }
+    for label, net, vat, gross in rows:
+        key = (label or "").strip()
+        if key not in buckets:
+            # Unknown rate (e.g. 8%): fold into 0% bucket — do not invent a 5th row.
+            key = "0%"
+        buckets[key][0] += net
+        buckets[key][1] += vat
+        buckets[key][2] += gross
+    return [
+        (
+            label,
+            buckets[label][0].quantize(Decimal("0.01")),
+            buckets[label][1].quantize(Decimal("0.01")),
+            buckets[label][2].quantize(Decimal("0.01")),
+        )
+        for label in _LOCKED_VAT_RATE_ORDER
+    ]
+
+
 def _amount_due_value(*, remaining: Decimal | None, total_gross: Decimal) -> Decimal:
     if remaining is not None:
         return remaining
@@ -373,11 +404,21 @@ def _scalar_fields_html(
         align = meta.get("align")
         if align:
             style["text-align"] = align
+        # Long text: wrap when max_lines>1; else clip. On overflow, shrink font in-slot
+        # (no geometry shift — GWO-0018).
+        if ov and "font-size" in style:
+            raw = style["font-size"].replace("mm", "")
+            try:
+                style["font-size"] = f"{max(float(raw) * 0.85, 2.2):.4f}mm"
+            except ValueError:
+                pass
         if max_lines and max_lines > 1:
             style["overflow"] = "hidden"
             style["display"] = "-webkit-box"
             style["-webkit-line-clamp"] = str(max_lines)
             style["-webkit-box-orient"] = "vertical"
+            style["overflow-wrap"] = "anywhere"
+            style["word-break"] = "break-word"
         else:
             style["white-space"] = "nowrap"
             style["overflow"] = "hidden"
@@ -429,6 +470,7 @@ _QR_MASK_RECT = [820, 1395, 990, 1518]  # below horizontal line; no line/ornamen
 # Bottom stays above the gold rule (~y413). fields.json unchanged — runtime constant only.
 _DOC_TITLE_RECT = [118, 380, 720, 412]
 _DOC_TITLE_STYLE = "serif_bold_36_navy"
+_KSEF_LAYER_Z = 50  # must exceed underlay .bg z-index:1 or QR paints under the PNG
 
 # 0015N-D: continuation final reuses locked underlay pixels for summary/payable chrome
 # (title, headers, frame, DO ZAPŁATY box) — same visual language as PAGE_FIRST_FINAL.
@@ -532,6 +574,8 @@ def _summary_html(
                 items_gross,
             )
         ]
+    # APPROVED layout bakes fixed rate rows 23%/5%/0%/zw. — fill missing with 0,00
+    vat_rows = _locked_vat_rows_fixed(vat_rows)
     vat_rect = fields["fields"]["vat_summary"]["rect"]
     due_rect = fields["fields"]["amount_due"]["rect"]
     cream = profile["CREAM_RGB"]
@@ -636,14 +680,15 @@ def _ksef_html(
                 else:
                     qr_status = "LIBRARY_MISSING"
 
+    # z-index must beat .bg (z=1): without it WeasyPrint paints QR/number under the underlay.
     html = f"""
-    <div class="abs" data-slot="ksef_number"
+    <div class="abs ksef-layer" data-slot="ksef_number"
          style="left:{kb['x']:.4f}mm;top:{kb['y']:.4f}mm;width:{kb['w']:.4f}mm;height:{kb['h']:.4f}mm;
-                {_style_attr(style)}">{ksef_text}</div>
-    <div class="abs qr-slot" data-slot="ksef_qr" data-qr-status="{qr_status}"{qr_url_attr}
+                z-index:{_KSEF_LAYER_Z};{_style_attr(style)}">{ksef_text}</div>
+    <div class="abs ksef-layer qr-slot" data-slot="ksef_qr" data-qr-status="{qr_status}"{qr_url_attr}
          {'aria-hidden="true"' if qr_status == "INCOMPLETE" else ""}
          style="left:{qb['x']:.4f}mm;top:{qb['y']:.4f}mm;width:{qb['w']:.4f}mm;height:{qb['h']:.4f}mm;
-                background:#fff;border:0.55pt solid #d2c2a4;box-sizing:border-box;">{qr_img}</div>
+                z-index:{_KSEF_LAYER_Z};background:#fff;border:0.55pt solid #d2c2a4;box-sizing:border-box;">{qr_img}</div>
     """
     return html, qr_status, qr_count
 
@@ -778,11 +823,12 @@ html, body {{ margin:0; padding:0; background:#fff; color:{NAVY}; color-scheme: 
 .table-wrap {{ z-index:40; }}
 .summary-layer {{ z-index:45; }}
 .ksef-mask {{ z-index:42; }}
+.ksef-layer {{ z-index:50; }}
 .cont-id {{ position:absolute; color:#6b5e4a; z-index:30; }}
 .cont-num {{ font-weight:700; color:{NAVY}; font-size:10pt; }}
 .cont-label {{ margin-top:1mm; font-size:8pt; text-transform:uppercase; letter-spacing:0.04em; }}
 {ITEMS_TABLE_CSS}
-.page-no {{ position:absolute; right:12mm; bottom:6mm; font-size:8pt; color:#6b5e4a; z-index:50; }}
+.page-no {{ position:absolute; left:18mm; bottom:8mm; font-size:8pt; color:#6b5e4a; z-index:55; }}
 @media print {{ body {{ print-color-adjust: exact; -webkit-print-color-adjust: exact; }} }}
 </style></head>
 <body data-gwo="0015O" data-invoice-template="{template}" data-ifg-bound="{bound_flag}"

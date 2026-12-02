@@ -590,17 +590,17 @@ def test_single_item_invoice_fits_one_pdf_page() -> None:
 
 
 def test_vat_summary_renders_distinguishable_decimal_rates_only() -> None:
-    """InvoiceItemResponse.vat_rate is Decimal — 0% is rendered; zw./np. are not distinguishable."""
+    """0% stays visible. APPROVED layout also keeps the zw. row at 0,00; np. is not a row."""
     items = [
         _item(name="Zero", quantity="1", unit_price_net="100", vat_rate="0",
               net_total="100.00", vat_total="0.00", gross_total="100.00", sort_order=1),
     ]
     html = render_invoice_html(_sample_invoice(items=items))
-    assert ">0%<" in html
-    assert ">zw.<" not in html
-    assert ">zw<" not in html
-    assert ">np.<" not in html
-    assert ">np<" not in html
+    vat = html.split('data-slot="vat_summary"')[1].split("</table>")[0]
+    assert ">0%<" in vat
+    assert ">zw.<" in vat
+    assert ">np.<" not in vat
+    assert ">np<" not in vat
 
 
 def test_ksef_qr_renders_only_with_complete_fa3_xml() -> None:
