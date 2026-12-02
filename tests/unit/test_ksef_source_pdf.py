@@ -40,14 +40,17 @@ from app.services.ksef_source_pdf import (
     PurchaseVisualization,
     _gap_label,
     _supplement_pdf,
+    _verify_final_pdf,
     cache_key,
     compact_text,
+    qr_payloads,
     reconcile_archived_pdfs,
     render_purchase_source_pdf,
     supplemental_gaps,
 )
 from app.services.ksef_source_xml import (
     MAX_XML_BYTES,
+    iter_filled_values,
     parse_source_xml,
     schema_version,
 )
@@ -403,11 +406,9 @@ def test_purchase_pdf_is_readable_invoice_with_qr(db: Session, tmp_path) -> None
     assert "Przelew SYN-PLATNOSC" in folded or "SYN-PLATNOSC" in folded
     assert "Podmiot trzeci SYN" in text
     digest = sha256_digest_base64url(xml)
-    assert (
-        compact_text(f"https://qr.ksef.mf.gov.pl/invoice/{SELLER}/15-03-2026/{digest}")
-        in folded
-    )
-    assert b"/Image" in result.pdf
+    expected_qr = f"https://qr.ksef.mf.gov.pl/invoice/{SELLER}/15-03-2026/{digest}"
+    assert compact_text(expected_qr) in folded
+    assert expected_qr in qr_payloads(result.pdf)
     assert "pozycja-domenowa" not in text
     assert "NIE-POKAZUJ-SNAP-SPRZEDAWCY" not in text
     assert result.filename == f"ksef-{KSEF}.pdf"
@@ -693,6 +694,80 @@ def test_backfill_stops_on_rate_limit(db: Session) -> None:
     assert result["retry_after_seconds"] == 30
     assert result["stored"] == 0
     assert result["unresolved_failures"] == 0
+
+
+def _with_comment_and_pi(xml: bytes) -> bytes:
+    start = xml.find(b"<Faktura")
+    end = xml.find(b">", start)
+    extra = b"<!-- komentarz SYN-COMMENT --><?ifg-syn PI-SYN?>"
+    return xml[: end + 1] + extra + xml[end + 1 :]
+
+
+def test_comment_and_processing_instruction_stay_in_archive_and_render(
+    db: Session, tmp_path
+) -> None:
+    marked = _with_comment_and_pi(_fa("FA (3)"))
+    assert b"SYN-COMMENT" in marked and b"PI-SYN" in marked
+    assert schema_version(marked) == "FA(3)"
+    values = [value for _path, value in iter_filled_values(parse_source_xml(marked))]
+    assert "komentarz SYN-COMMENT" not in values
+    assert "PI-SYN" not in values
+    row = _purchase(db, number=KSEF)
+    assert (
+        KSeFSourceArchiveService(db).archive(
+            context_nip=NIP,
+            ksef_number=KSEF,
+            xml_bytes=marked,
+            source="import",
+            invoice_id=row.id,
+        )
+        == "stored"
+    )
+    stored = db.execute(select(KSeFSourceDocumentORM)).scalar_one()
+    assert bytes(stored.xml_content) == marked
+    report = KSeFSourceArchiveService(db).coverage(NIP)
+    assert report["ready"] == 1
+    assert report["invalid"] == 0
+    result = render_purchase_source_pdf(
+        db,
+        _domain(row),
+        actor=ACTOR,
+        company_nip=NIP,
+        environment="prod",
+        cache_dir=tmp_path,
+    )
+    assert result.status == "ready", result.reason
+    digest = sha256_digest_base64url(marked)
+    expected = f"https://qr.ksef.mf.gov.pl/invoice/{SELLER}/15-03-2026/{digest}"
+    assert expected in qr_payloads(result.pdf)
+
+
+def test_foreign_qr_image_with_matching_label_is_rejected() -> None:
+    import base64
+    import io
+
+    import segno
+    from weasyprint import HTML
+
+    expected = "https://qr.ksef.mf.gov.pl/invoice/5250000000/15-03-2026/expected-only"
+    foreign = io.BytesIO()
+    segno.make("https://example.invalid/not-the-ksef-invoice").save(
+        foreign, kind="png", scale=6
+    )
+    encoded = base64.b64encode(foreign.getvalue()).decode("ascii")
+    pdf = HTML(
+        string=(
+            "<html><body>"
+            f'<img src="data:image/png;base64,{encoded}" width="180"/>'
+            f"<p>{expected}</p><p>{KSEF}</p>"
+            "</body></html>"
+        )
+    ).write_pdf()
+    assert pdf is not None
+    assert expected in qr_payloads(pdf) or "example.invalid" in "".join(
+        qr_payloads(pdf)
+    )
+    assert _verify_final_pdf(pdf, expected, KSEF, []) == "qr_missing"
 
 
 def test_broken_xml_and_missing_qr_are_not_ready(db: Session) -> None:

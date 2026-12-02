@@ -340,13 +340,45 @@ def _verify_final_pdf(
         seen[needle] = seen.get(needle, 0) + 1
         if folded.count(needle) < seen[needle]:
             return "partial"
-    if b"/Image" not in pdf:
+    if compact_text(qr_url) not in folded or compact_text(ksef_number) not in folded:
         return "qr_missing"
-    if compact_text(qr_url) not in folded:
-        return "qr_missing"
-    if compact_text(ksef_number) not in folded:
+    payloads = qr_payloads(pdf)
+    if qr_url.strip() not in payloads:
         return "qr_missing"
     return "ready"
+
+
+def qr_payloads(pdf: bytes) -> list[str]:
+    """Odczytuje kody QR z wyrenderowanych stron. Pusty wynik nie jest dowodem."""
+    try:
+        import pypdfium2 as pdfium
+        import zxingcpp
+    except Exception:
+        return []
+    try:
+        document = pdfium.PdfDocument(pdf)
+    except Exception:
+        return []
+    found: list[str] = []
+    try:
+        for index in range(len(document)):
+            page = document[index]
+            try:
+                bitmap = page.render(scale=3)
+                image = bitmap.to_pil()
+                for result in zxingcpp.read_barcodes(image):
+                    if result.format != zxingcpp.BarcodeFormat.QRCode:
+                        continue
+                    text = (result.text or "").strip()
+                    if text:
+                        found.append(text)
+            finally:
+                page.close()
+    except Exception:
+        return []
+    finally:
+        document.close()
+    return found
 
 
 def _pdf_text(pdf: bytes) -> str | None:

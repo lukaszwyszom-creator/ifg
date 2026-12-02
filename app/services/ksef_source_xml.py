@@ -67,7 +67,14 @@ def parse_source_xml(xml_bytes: bytes) -> etree._Element:
     return root
 
 
+def _is_element(node: etree._Element) -> bool:
+    """Komentarz i processing instruction mają tag-funkcję, nie nazwę elementu."""
+    return isinstance(getattr(node, "tag", None), str)
+
+
 def local_name(el: etree._Element) -> str:
+    if not _is_element(el):
+        return ""
     return etree.QName(el).localname
 
 
@@ -80,6 +87,8 @@ def schema_version(xml_bytes: bytes) -> str:
     code = ""
     variant = ""
     for el in root.iter():
+        if not _is_element(el):
+            continue
         name = local_name(el)
         if name == "KodFormularza" and not code:
             code = (el.get("kodSystemowy") or "").strip()
@@ -102,6 +111,8 @@ def iter_filled_values(root: etree._Element) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
 
     def walk(el: etree._Element, path: str) -> None:
+        if not _is_element(el):
+            return
         for attr, raw in el.attrib.items():
             value = (raw or "").strip()
             if value:
@@ -110,6 +121,11 @@ def iter_filled_values(root: etree._Element) -> list[tuple[str, str]]:
         if text:
             found.append((path, text))
         for child in el:
+            if not _is_element(child):
+                tail = (child.tail or "").strip()
+                if tail:
+                    found.append((path, tail))
+                continue
             walk(child, f"{path}/{local_name(child)}")
             tail = (child.tail or "").strip()
             if tail:
@@ -146,6 +162,6 @@ def issue_date(root: etree._Element) -> date | None:
 
 def _first(el: etree._Element, name: str) -> etree._Element | None:
     for child in el.iter():
-        if local_name(child) == name:
+        if _is_element(child) and local_name(child) == name:
             return child
     return None
