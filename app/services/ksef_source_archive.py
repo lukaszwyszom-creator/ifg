@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.integrations.ksef.client import KSeFClientError, KSeFRateLimitDeferredError
 from app.persistence.models.invoice import InvoiceORM
 from app.persistence.models.ksef_source_document import KSeFSourceDocumentORM
+from app.persistence.models.ksef_source_fetch_attempt import KSeFSourceFetchAttemptORM
 from app.persistence.repositories.ksef_source_document_repository import (
     KSeFSourceDocumentRepository,
 )
@@ -49,9 +50,10 @@ class KSeFSourceArchiveService:
         source: str,
         invoice_id: UUID | None = None,
     ) -> str:
-        """stored | linked | exists | conflict | rejected.
+        """stored | linked | exists | conflict | rejected | unlinked.
 
         conflict zostawia pierwotne bajty. rejected nie zapisuje (rozmiar, NIP, numer).
+        unlinked zapisuje bajty bez powiązania, gdy tożsamość faktury jest niejednoznaczna.
         """
         nip = normalize_nip(context_nip)
         number = (ksef_number or "").strip()
@@ -72,7 +74,7 @@ class KSeFSourceArchiveService:
 
         digest = sha256_hex(payload)
         schema = schema_version(payload)
-        linked_invoice = invoice_id or self.repo.find_invoice_id_by_ksef_number(number)
+        linked_invoice = self._invoice_for_link(nip, number, invoice_id)
         existing = self.repo.get_by_context_and_number(nip, number)
         if existing is not None:
             return self._keep_original(existing, digest, linked_invoice)
@@ -95,7 +97,8 @@ class KSeFSourceArchiveService:
         except IntegrityError:
             raced = self.repo.get_by_context_and_number(nip, number)
             if raced is None:
-                raise
+                logger.info("KSeF source archive conflict without row ksef=%s", number)
+                return "rejected"
             return self._keep_original(raced, digest, linked_invoice)
         logger.info(
             "KSeF source archived ksef=%s sha256=%s schema=%s source=%s",
@@ -104,7 +107,31 @@ class KSeFSourceArchiveService:
             schema,
             source,
         )
+        if linked_invoice is None and invoice_id is not None:
+            return "unlinked"
         return "stored"
+
+    def _invoice_for_link(
+        self,
+        context_nip: str,
+        ksef_number: str,
+        invoice_id: UUID | None,
+    ) -> UUID | None:
+        if invoice_id is not None:
+            invoice = self.session.get(InvoiceORM, invoice_id)
+            if invoice is None or not _identity_matches(
+                invoice, context_nip, ksef_number
+            ):
+                return None
+            return invoice.id
+        matches = [
+            invoice.id
+            for invoice in self.repo.list_purchase_candidates(ksef_number)
+            if _identity_matches(invoice, context_nip, ksef_number)
+        ]
+        if len(matches) != 1:
+            return None
+        return matches[0]
 
     def _keep_original(
         self,
@@ -120,16 +147,55 @@ class KSeFSourceArchiveService:
                 digest,
             )
             return "conflict"
-        if invoice_id is not None and existing.invoice_id is None:
-            existing.invoice_id = invoice_id
-            try:
-                with self.session.begin_nested():
-                    self.session.flush()
-            except IntegrityError:
-                existing.invoice_id = None
-                return "exists"
-            return "linked"
-        return "exists"
+        if invoice_id is None or existing.invoice_id is not None:
+            return "exists"
+        try:
+            with self.session.begin_nested():
+                existing.invoice_id = invoice_id
+                self.session.flush()
+        except IntegrityError:
+            self.session.expire(existing)
+            return "exists"
+        return "linked"
+
+    def record_failure(self, *, context_nip: str, ksef_number: str, code: str) -> None:
+        nip = normalize_nip(context_nip)
+        number = (ksef_number or "").strip()
+        if not nip or not number:
+            return
+        now = datetime.now(UTC)
+        safe_code = (code or "error")[:32]
+        try:
+            with self.session.begin_nested():
+                existing = self.session.get(KSeFSourceFetchAttemptORM, (nip, number))
+                if existing is None:
+                    self.session.add(
+                        KSeFSourceFetchAttemptORM(
+                            context_nip=nip,
+                            ksef_number=number,
+                            attempts=1,
+                            last_error=safe_code,
+                            last_attempt_at=now,
+                        )
+                    )
+                else:
+                    existing.attempts = int(existing.attempts or 0) + 1
+                    existing.last_error = safe_code
+                    existing.last_attempt_at = now
+                self.session.flush()
+        except IntegrityError:
+            logger.info("KSeF source failure counter skipped ksef=%s", number)
+
+    def coverage(self, context_nip: str) -> dict[str, int]:
+        nip = normalize_nip(context_nip)
+        if not nip:
+            return {
+                "archived": 0,
+                "missing": 0,
+                "unresolved_failures": 0,
+                "excluded_identity": 0,
+            }
+        return self.repo.coverage(nip)
 
     def backfill_missing(
         self,
@@ -142,33 +208,31 @@ class KSeFSourceArchiveService:
         nip = normalize_nip(context_nip)
         bounded = max(1, min(int(limit), MAX_BACKFILL_LIMIT))
         result = {
-            "context_nip": nip,
             "requested": bounded,
             "stored": 0,
             "linked": 0,
             "exists": 0,
             "conflict": 0,
             "rejected": 0,
+            "unlinked": 0,
             "errors": 0,
-            "skipped_nip": 0,
+            "excluded_identity": 0,
+            "unresolved_failures": 0,
             "rate_limited": False,
             "retry_after_seconds": None,
         }
         if not nip:
             result["rejected"] = 1
             return result
+        coverage = self.coverage(nip)
+        result["excluded_identity"] = coverage["excluded_identity"]
+        result["unresolved_failures"] = coverage["unresolved_failures"]
 
-        rows = self.repo.list_purchase_invoices_missing_source(
-            context_nip=nip, limit=bounded
-        )
+        rows = self.repo.list_missing_for_backfill(context_nip=nip, limit=bounded)
         for invoice in rows:
-            buyer = normalize_nip(_buyer_nip(invoice))
-            if buyer and buyer != nip:
-                result["skipped_nip"] += 1
-                continue
             number = (invoice.ksef_reference_number or "").strip()
-            if not number:
-                result["rejected"] += 1
+            if not _identity_matches(invoice, nip, number):
+                result["excluded_identity"] += 1
                 continue
             try:
                 payload = download_xml(number)
@@ -178,10 +242,14 @@ class KSeFSourceArchiveService:
                 break
             except KSeFClientError:
                 result["errors"] += 1
+                self.record_failure(
+                    context_nip=nip, ksef_number=number, code="client_error"
+                )
                 logger.info("KSeF source backfill error ksef=%s", number)
                 continue
             except Exception:
                 result["errors"] += 1
+                self.record_failure(context_nip=nip, ksef_number=number, code="error")
                 logger.info("KSeF source backfill failed ksef=%s", number)
                 continue
             outcome = self.archive(
@@ -191,10 +259,13 @@ class KSeFSourceArchiveService:
                 source="backfill",
                 invoice_id=invoice.id,
             )
+            if outcome in {"rejected", "conflict", "unlinked"}:
+                self.record_failure(context_nip=nip, ksef_number=number, code=outcome)
             if outcome in result:
                 result[outcome] += 1
             else:
                 result["errors"] += 1
+        result["unresolved_failures"] = self.coverage(nip)["unresolved_failures"]
         return result
 
 
@@ -203,3 +274,11 @@ def _buyer_nip(invoice: InvoiceORM) -> str:
     if not isinstance(snap, dict):
         return ""
     return str(snap.get("nip") or "")
+
+
+def _identity_matches(invoice: InvoiceORM, context_nip: str, ksef_number: str) -> bool:
+    if invoice.direction != "purchase":
+        return False
+    if (invoice.ksef_reference_number or "").strip() != ksef_number:
+        return False
+    return normalize_nip(_buyer_nip(invoice)) == context_nip

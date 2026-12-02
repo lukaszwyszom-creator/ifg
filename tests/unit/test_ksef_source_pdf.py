@@ -1,4 +1,4 @@
-"""Archiwum i wizualizacja pełnego XML zakupów KSeF. Bez danych prawdziwych faktur."""
+"""Wizualizacja zakupów KSeF: archiwum, generator MF i bramka przed backfillem."""
 
 from __future__ import annotations
 
@@ -6,123 +6,238 @@ import importlib.util
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, select
+from fastapi.testclient import TestClient
+from lxml import etree
+from pypdf import PdfReader
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.api.deps import (
+    get_current_user,
+    get_db_session,
+    get_invoice_service,
+    get_settings_service,
+)
+from app.core.config import settings
+from app.core.security import AuthenticatedUser
 from app.domain.enums import InvoiceStatus
 from app.domain.models.invoice import Invoice, InvoiceItem
-from app.integrations.ksef.client import KSeFRateLimitDeferredError
+from app.integrations.ksef.client import KSeFClientError, KSeFRateLimitDeferredError
+from app.main import app
 from app.persistence.base import Base
 from app.persistence.models.invoice import InvoiceORM
 from app.persistence.models.ksef_source_document import KSeFSourceDocumentORM
 from app.schemas.invoice import InvoiceResponse
+from app.services.ksef_official_pdf import KSeFOfficialPdfError, render_official_pdf
 from app.services.ksef_qr import sha256_digest_base64url
 from app.services.ksef_source_archive import KSeFSourceArchiveService
 from app.services.ksef_source_pdf import (
-    DISCLAIMER,
-    missing_filled_values,
-    render_purchase_source_html,
+    cache_key,
+    compact_text,
     render_purchase_source_pdf,
-    render_source_html,
 )
 from app.services.ksef_source_xml import MAX_XML_BYTES, parse_source_xml, schema_version
 from app.services.pdf_service import render_invoice_html
 
 NIP = "1130000000"
 SELLER = "5250000000"
-KSEF = "5250000000-20260315-SYNTHETIC-01"
+KSEF = "5250000000-20260315-ABCDEF-123456-01"
+CORRECTED = "5250000000-20260115-ABCDEF-123456-02"
+ADVANCE = "5250000000-20260202-ABCDEF-123456-03"
+ACTOR = AuthenticatedUser(
+    user_id=str(uuid.uuid4()), username="tester", role="administrator"
+)
+LONG = (
+    "Synthetic installation and training for the demonstration buyer, "
+    "including weekday support, a written handover and a follow-up visit, "
+    "described in ordinary English so a long sentence is not treated as a binary attachment. "
+    "Reference SYN-LONG-TEXT."
+)
+BLOB = "A" * 200
+ROOT = Path(__file__).resolve().parents[2]
+XSD_DIR = ROOT / "tests" / "fixtures" / "ksef_xsd"
+_XSD_MAP = {
+    "http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2022/01/05/eD/DefinicjeTypy/StrukturyDanych_v10-0E.xsd": XSD_DIR
+    / "StrukturyDanych_v10-0E.xsd",
+    "http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2021/06/09/eD/DefinicjeTypy/StrukturyDanych_v9-0E.xsd": XSD_DIR
+    / "StrukturyDanych_v9-0E.xsd",
+}
 
 
-def _fa(code: str, token: str) -> bytes:
+def _fa(code: str) -> bytes:
     variant = {"FA (1)": "1", "FA (2)": "2", "FA (3)": "3"}[code]
     ns = {
-        "1": "http://crd.gov.pl/wzor/2023/06/29/12648/",
-        "2": "http://crd.gov.pl/wzor/2025/06/25/13775/",
+        "1": "http://crd.gov.pl/wzor/2021/11/29/11089/",
+        "2": "http://crd.gov.pl/wzor/2023/06/29/12648/",
         "3": "http://crd.gov.pl/wzor/2025/06/25/13775/",
     }[variant]
+
+    def address(street: str, number: str, city: str, postal: str) -> str:
+        if variant == "1":
+            return (
+                "<Adres><AdresPol><KodKraju>PL</KodKraju>"
+                f"<Ulica>{street}</Ulica><NrDomu>{number}</NrDomu>"
+                f"<Miejscowosc>{city}</Miejscowosc><KodPocztowy>{postal}</KodPocztowy>"
+                "</AdresPol></Adres>"
+            )
+        return (
+            "<Adres><KodKraju>PL</KodKraju>"
+            f"<AdresL1>ul. {street} {number}</AdresL1><AdresL2>{postal} {city}</AdresL2></Adres>"
+        )
+
+    seller_address = address("Testowa", "1", "Warszawa", "00-001")
+    buyer_address = address("Kupiecka", "2", "Warszawa", "00-002")
+    third_address = address("Trzecia", "3", "Warszawa", "00-003")
+    name_tag = "PelnaNazwa" if variant == "1" else "Nazwa"
+    extra_buyer = ""
+    correction = ""
+    if variant == "3":
+        extra_buyer = "<JST>2</JST><GV>2</GV>"
+        correction = f"""
+    <RodzajFaktury>KOR</RodzajFaktury>
+    <PrzyczynaKorekty>Przyczyna SYN-KOREKTA</PrzyczynaKorekty>
+    <DaneFaKorygowanej>
+      <DataWystFaKorygowanej>2026-01-15</DataWystFaKorygowanej>
+      <NrFaKorygowanej>FV-SYN-ORIG</NrFaKorygowanej>
+      <NrKSeF>1</NrKSeF>
+      <NrKSeFFaKorygowanej>{CORRECTED}</NrKSeFFaKorygowanej>
+    </DaneFaKorygowanej>"""
+    else:
+        correction = "<RodzajFaktury>VAT</RodzajFaktury>"
+    advance = ""
+    attachment = ""
+    rows = f"""<FaWiersz>
+      <NrWierszaFa>1</NrWierszaFa>
+      <P_7>{LONG}</P_7>
+      <P_8A>szt.</P_8A><P_8B>1</P_8B><P_9A>100.00</P_9A><P_11>100.00</P_11><P_12>23</P_12>
+    </FaWiersz>
+    <FaWiersz>
+      <NrWierszaFa>2</NrWierszaFa>
+      <P_7>Usluga dodatkowa SYN-LINE-B</P_7>
+      <P_8A>godz.</P_8A><P_8B>2</P_8B><P_9A>25.00</P_9A><P_11>50.00</P_11><P_12>23</P_12>
+    </FaWiersz>"""
+    lines = rows
+    payment = """<Platnosc>
+      <TerminPlatnosci><Termin>2026-04-15</Termin></TerminPlatnosci>
+      <PlatnoscInna>1</PlatnoscInna>
+      <OpisPlatnosci>Przelew SYN-PLATNOSC</OpisPlatnosci>
+      <RachunekBankowy>
+        <NrRB>00000000000000000000000000</NrRB>
+        <NazwaBanku>Bank Syntetyczny</NazwaBanku>
+      </RachunekBankowy>
+    </Platnosc>"""
+    if variant == "1":
+        payment = """<Platnosc>
+      <TerminyPlatnosci><TerminPlatnosci>2026-04-15</TerminPlatnosci></TerminyPlatnosci>
+      <PlatnoscInna>1</PlatnoscInna>
+      <OpisPlatnosci>Przelew SYN-PLATNOSC</OpisPlatnosci>
+      <RachunekBankowy>
+        <NrRBPL>00000000000000000000000000</NrRBPL>
+        <NazwaBanku>Bank Syntetyczny</NazwaBanku>
+      </RachunekBankowy>
+    </Platnosc>"""
+    annotations = """<Adnotacje>
+      <P_16>2</P_16><P_17>2</P_17><P_18>2</P_18><P_18A>2</P_18A>
+      <Zwolnienie><P_19N>1</P_19N></Zwolnienie>
+      <NoweSrodkiTransportu><P_22N>1</P_22N></NoweSrodkiTransportu>
+      <P_23>2</P_23>
+      <PMarzy><P_PMarzyN>1</P_PMarzyN></PMarzy>
+    </Adnotacje>"""
+    if variant == "1":
+        annotations = """<Adnotacje>
+      <P_16>2</P_16><P_17>2</P_17><P_18>2</P_18><P_18A>2</P_18A>
+      <P_19>2</P_19><P_22>2</P_22><P_23>2</P_23><P_PMarzy>2</P_PMarzy>
+    </Adnotacje>"""
+        lines = f"""<FaWiersze>
+      <LiczbaWierszyFaktury>2</LiczbaWierszyFaktury>
+      <WartoscWierszyFaktury1>150.00</WartoscWierszyFaktury1>
+      {rows}
+    </FaWiersze>"""
+    if variant == "3":
+        advance = f"""
+    <FakturaZaliczkowa>
+      <NrKSeFFaZaliczkowej>{ADVANCE}</NrKSeFFaZaliczkowej>
+    </FakturaZaliczkowa>"""
+        attachment = f"""
+  <Zalacznik>
+    <BlokDanych>
+      <ZNaglowek>Zalacznik SYN-ATTACH</ZNaglowek>
+      <MetaDane><ZKlucz>Opis</ZKlucz><ZWartosc>META-SYN-ATTACH</ZWartosc></MetaDane>
+      <MetaDane><ZKlucz>Bin</ZKlucz><ZWartosc>{BLOB}</ZWartosc></MetaDane>
+    </BlokDanych>
+  </Zalacznik>"""
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Faktura xmlns="{ns}">
   <Naglowek>
     <KodFormularza kodSystemowy="{code}" wersjaSchemy="1-0E">FA</KodFormularza>
     <WariantFormularza>{variant}</WariantFormularza>
+    <DataWytworzeniaFa>2026-03-15T08:00:00Z</DataWytworzeniaFa>
+    <SystemInfo>IFG synthetic</SystemInfo>
   </Naglowek>
   <Podmiot1>
     <DaneIdentyfikacyjne>
       <NIP>{SELLER}</NIP>
-      <Nazwa>Sprzedawca Syntetyczny {token}</Nazwa>
+      <{name_tag}>Sprzedawca Syntetyczny</{name_tag}>
     </DaneIdentyfikacyjne>
-    <Adres>
-      <KodKraju>PL</KodKraju>
-      <AdresL1>ul. Testowa 1</AdresL1>
-    </Adres>
+    {seller_address}
   </Podmiot1>
   <Podmiot2>
     <DaneIdentyfikacyjne>
       <NIP>{NIP}</NIP>
-      <Nazwa>Nabywca Syntetyczny</Nazwa>
+      <{name_tag}>Nabywca Syntetyczny</{name_tag}>
     </DaneIdentyfikacyjne>
+    {buyer_address}
+    {extra_buyer}
   </Podmiot2>
   <Podmiot3>
-    <DaneIdentyfikacyjne>
-      <NIP>7010000000</NIP>
-      <Nazwa>Podmiot trzeci {token}</Nazwa>
-    </DaneIdentyfikacyjne>
-    <Rola>4</Rola>
+    <DaneIdentyfikacyjne><NIP>7010000000</NIP><{name_tag}>Podmiot trzeci SYN</{name_tag}></DaneIdentyfikacyjne>
+    {third_address}
+    <Rola>2</Rola>
   </Podmiot3>
   <Fa>
     <KodWaluty>EUR</KodWaluty>
     <P_1>2026-03-15</P_1>
-    <P_2>FV-SYN-{token}</P_2>
+    <P_1M>Warszawa</P_1M>
+    <P_2>FV-SYN-001</P_2>
     <P_6>2026-03-10</P_6>
-    <KursWaluty>4.3210</KursWaluty>
-    <Adnotacje>
-      <P_16>1</P_16>
-      <P_18A>1</P_18A>
-    </Adnotacje>
-    <RodzajFaktury>KOR</RodzajFaktury>
-    <PrzyczynaKorekty>Przyczyna {token}</PrzyczynaKorekty>
-    <NrKSeFFaKorygowanej>5250000000-20260101-KOREKTA-{token}</NrKSeFFaKorygowanej>
-    <FakturaZaliczkowa>
-      <NrKSeFFaZaliczkowej>5250000000-20260202-ZALICZKA-{token}</NrKSeFFaZaliczkowej>
-    </FakturaZaliczkowa>
-    <DodatkowyOpis>
-      <Klucz>Uwaga</Klucz>
-      <Wartosc>POZA-SZABLONEM-{token}</Wartosc>
-    </DodatkowyOpis>
-    <FaWiersz>
-      <NrWierszaFa>1</NrWierszaFa>
-      <P_7>Usługa {token}</P_7>
-      <P_8A>godz.</P_8A>
-      <P_8B>2.5</P_8B>
-      <P_9A>100.00</P_9A>
-      <P_11>250.00</P_11>
-      <P_12>23</P_12>
-    </FaWiersz>
-    <Platnosc>
-      <TerminPlatnosci><Termin>2026-04-15</Termin></TerminPlatnosci>
-      <FormaPlatnosci>6</FormaPlatnosci>
-      <RachunekBankowy>
-        <NrRB>PL00000000000000000000000000</NrRB>
-        <NazwaBanku>Bank Syntetyczny</NazwaBanku>
-      </RachunekBankowy>
-      <OpisPlatnosci>Przelew {token}</OpisPlatnosci>
-    </Platnosc>
+    <P_13_1>150.00</P_13_1>
+    <P_14_1>34.50</P_14_1>
+    <P_15>184.50</P_15>
+    {annotations}
+    {correction}
+    <DodatkowyOpis><Klucz>Uwaga</Klucz><Wartosc>WSPOLNY-OPIS-SYN</Wartosc></DodatkowyOpis>
+    <DodatkowyOpis><Klucz>Powtorka</Klucz><Wartosc>WSPOLNY-OPIS-SYN</Wartosc></DodatkowyOpis>
+    {advance}
+    {lines}
+    {payment}
   </Fa>
-  <Stopka>
-    <Informacje><StopkaFaktury>Stopka {token}</StopkaFaktury></Informacje>
-  </Stopka>
-  <Zalacznik>
-    <BlokDanych>
-      <ZNaglowek>Zalacznik {token}</ZNaglowek>
-      <MetaDane>META-{token}</MetaDane>
-    </BlokDanych>
-  </Zalacznik>
+  <Stopka><Informacje><StopkaFaktury>Stopka SYN-STOPKA</StopkaFaktury></Informacje></Stopka>
+  {attachment}
 </Faktura>
 """
     return xml.encode("utf-8")
+
+
+def _schema_for(code: str) -> etree.XMLSchema:
+    filename = {"FA (1)": "fa1.xsd", "FA (2)": "fa2.xsd", "FA (3)": None}[code]
+    path = (
+        ROOT / "app" / "integrations" / "ksef" / "fa3.xsd"
+        if filename is None
+        else XSD_DIR / filename
+    )
+    raw = path.read_text(encoding="utf-8")
+    for url, local in _XSD_MAP.items():
+        raw = raw.replace(url, local.resolve().as_uri())
+    return etree.XMLSchema(etree.fromstring(raw.encode("utf-8")))
+
+
+def _pdf_text(payload: bytes) -> str:
+    reader = PdfReader(__import__("io").BytesIO(payload))
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
 @pytest.fixture()
@@ -142,8 +257,14 @@ def db() -> Session:
 
 
 def _purchase(
-    db: Session, *, number: str, gross: str = "123.45", buyer: str = NIP
+    db: Session,
+    *,
+    number: str,
+    gross: str = "184.50",
+    buyer: str = NIP,
+    created_at: datetime | None = None,
 ) -> InvoiceORM:
+    now = created_at or datetime.now(UTC)
     row = InvoiceORM(
         id=uuid.uuid4(),
         number_local=f"LOC-{number[-6:]}",
@@ -151,15 +272,15 @@ def _purchase(
         payment_status="unpaid",
         seller_snapshot_json={"nip": SELLER, "name": "NIE-POKAZUJ-SNAP-SPRZEDAWCY"},
         buyer_snapshot_json={"nip": buyer, "name": "NIE-POKAZUJ-SNAP-NABYWCY"},
-        totals_json={"total_net": "100.00", "total_vat": "23.00", "total_gross": gross},
+        totals_json={"total_net": "150.00", "total_vat": "34.50", "total_gross": gross},
         issue_date=date(2026, 3, 15),
         sale_date=date(2026, 3, 15),
         due_date=date(2026, 4, 15),
         currency="EUR",
         direction="purchase",
         ksef_reference_number=number,
-        created_at=datetime.now(UTC),
-        updated_at=datetime.now(UTC),
+        created_at=now,
+        updated_at=now,
     )
     db.add(row)
     db.flush()
@@ -188,83 +309,216 @@ def _domain(row: InvoiceORM) -> Invoice:
                 gross_total=Decimal("1.23"),
             )
         ],
-        total_net=Decimal("100.00"),
-        total_vat=Decimal("23.00"),
-        total_gross=Decimal("123.45"),
+        total_net=Decimal("150.00"),
+        total_vat=Decimal("34.50"),
+        total_gross=Decimal("184.50"),
         created_at=now,
         updated_at=now,
         number_local=row.number_local,
         ksef_reference_number=row.ksef_reference_number,
         direction="purchase",
+        due_date=row.due_date,
     )
 
 
-def test_revision_follows_current_head() -> None:
-    from pathlib import Path
-
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "alembic"
-        / "versions"
-        / "q7r8s9t0u1v2_ksef_source_documents.py"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "ksef_source_documents_migration", path
-    )
+def _load_revision(filename: str):
+    path = ROOT / "alembic" / "versions" / filename
+    spec = importlib.util.spec_from_file_location(filename, path)
     assert spec is not None and spec.loader is not None
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    assert migration.down_revision == "p6q7r8s9t0u1"
-    assert callable(migration.upgrade)
-    assert callable(migration.downgrade)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_revisions_follow_current_head() -> None:
+    source = _load_revision("q7r8s9t0u1v2_ksef_source_documents.py")
+    attempts = _load_revision("r8s9t0u1v2w3_ksef_source_fetch_attempts.py")
+    assert source.down_revision == "p6q7r8s9t0u1"
+    assert attempts.down_revision == "q7r8s9t0u1v2"
+    assert callable(source.upgrade) and callable(source.downgrade)
+    assert callable(attempts.upgrade) and callable(attempts.downgrade)
 
 
 @pytest.mark.parametrize("code", ["FA (1)", "FA (2)", "FA (3)"])
-def test_source_html_contains_every_filled_xml_value(code: str) -> None:
-    token = code.replace(" ", "").replace("(", "").replace(")", "")
-    xml = _fa(code, token)
+def test_fixture_matches_official_schema_and_renderer_text(code: str) -> None:
+    xml = _fa(code)
+    schema = _schema_for(code)
+    document = etree.fromstring(xml)
+    assert schema.validate(document), schema.error_log.last_error
     assert (
         schema_version(xml)
         == {"FA (1)": "FA(1)", "FA (2)": "FA(2)", "FA (3)": "FA(3)"}[code]
     )
-    html, status = render_source_html(
-        xml,
-        ksef_number=KSEF,
+    pdf, text = render_official_pdf(xml, ksef_number=KSEF, qr_url=None)
+    assert pdf.startswith(b"%PDF-")
+    folded = compact_text(text)
+    assert "KrajowySysteme-Faktur" in folded or "Krajowy System e-Faktur" in text
+    assert compact_text(LONG) in folded
+    assert "SYN-LINE-B" in folded
+    assert folded.count("WSPOLNY-OPIS-SYN") >= 2
+    if code == "FA (3)":
+        assert "META-SYN-ATTACH" in folded
+        assert BLOB in folded
+    assert "NIE-POKAZUJ" not in text
+    assert "<P_1>" not in text
+
+
+def test_purchase_pdf_is_readable_invoice_with_qr(db: Session, tmp_path) -> None:
+    row = _purchase(db, number=KSEF)
+    xml = _fa("FA (3)")
+    KSeFSourceArchiveService(db).archive(
         context_nip=NIP,
-        schema=schema_version(xml),
-        xml_sha256="a" * 64,
-        fetched_at=datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+        ksef_number=KSEF,
+        xml_bytes=xml,
+        source="import",
+        invoice_id=row.id,
+    )
+    result = render_purchase_source_pdf(
+        db,
+        _domain(row),
+        actor=ACTOR,
+        company_nip=NIP,
         environment="prod",
+        cache_dir=tmp_path,
     )
-    assert status == "ready"
-    assert DISCLAIMER in html
-    missing = missing_filled_values(html, xml)
-    assert missing == [], missing[:8]
-    assert f"POZA-SZABLONEM-{token}" in html
-    assert f"Podmiot trzeci {token}" in html
-    assert f"Przelew {token}" in html
-    assert f"META-{token}" in html
-    assert "vat-summary" not in html
+    assert result.status == "ready", result.reason
+    text = _pdf_text(result.pdf)
+    folded = compact_text(text)
+    assert "Krajowy System e-Faktur" in text
+    assert "Sprzedawca Syntetyczny" in text
+    assert "Nabywca Syntetyczny" in text
+    assert compact_text(LONG) in folded
+    assert "SYN-KOREKTA" in folded
+    assert ADVANCE in folded
+    assert "Przelew SYN-PLATNOSC" in folded or "SYN-PLATNOSC" in folded
+    assert "Podmiot trzeci SYN" in text
     digest = sha256_digest_base64url(xml)
-    assert f"https://qr.ksef.mf.gov.pl/invoice/{SELLER}/15-03-2026/{digest}" in html
-
-
-def test_binary_attachment_is_summarized_not_dumped() -> None:
-    blob = "QUJD" * 80
-    xml = f"""<Faktura><Zalacznik><Dane>{blob}</Dane><Opis>OPIS-WIDOCZNY</Opis></Zalacznik></Faktura>""".encode()
-    html, status = render_source_html(
-        xml,
-        ksef_number=KSEF,
-        context_nip=NIP,
-        schema="FA(3)",
-        xml_sha256="b" * 64,
-        fetched_at=datetime(2026, 12, 2, tzinfo=UTC),
-        environment="test",
+    assert (
+        compact_text(f"https://qr.ksef.mf.gov.pl/invoice/{SELLER}/15-03-2026/{digest}")
+        in folded
     )
-    assert status == "ready"
-    assert blob not in html
-    assert "zachowano w XML" in html
-    assert "OPIS-WIDOCZNY" in html
+    assert b"/Image" in result.pdf
+    assert "pozycja-domenowa" not in text
+    assert "NIE-POKAZUJ-SNAP-SPRZEDAWCY" not in text
+    assert result.filename == f"ksef-{KSEF}.pdf"
+    cached = tmp_path / next(tmp_path.glob("*.pdf"))
+    assert cached.stat().st_mode & 0o777 == 0o600
+    assert tmp_path.stat().st_mode & 0o777 == 0o700
+
+
+def test_cache_key_includes_context_and_second_read_is_cached(
+    db: Session, tmp_path
+) -> None:
+    row = _purchase(db, number=KSEF)
+    xml = _fa("FA (3)")
+    KSeFSourceArchiveService(db).archive(
+        context_nip=NIP,
+        ksef_number=KSEF,
+        xml_bytes=xml,
+        source="import",
+        invoice_id=row.id,
+    )
+    calls = {"n": 0}
+
+    def renderer(xml_bytes: bytes, *, ksef_number: str, qr_url: str | None):
+        calls["n"] += 1
+        return render_official_pdf(xml_bytes, ksef_number=ksef_number, qr_url=qr_url)
+
+    first = render_purchase_source_pdf(
+        db,
+        _domain(row),
+        actor=ACTOR,
+        company_nip=NIP,
+        environment="prod",
+        cache_dir=tmp_path,
+        official_renderer=renderer,
+    )
+    second = render_purchase_source_pdf(
+        db,
+        _domain(row),
+        actor=ACTOR,
+        company_nip=NIP,
+        environment="prod",
+        cache_dir=tmp_path,
+        official_renderer=renderer,
+    )
+    assert first.status == second.status == "ready"
+    assert first.pdf == second.pdf
+    assert calls["n"] == 1
+    left = cache_key(
+        xml_sha256="a" * 64, environment="prod", ksef_number=KSEF, context_nip=NIP
+    )
+    right = cache_key(
+        xml_sha256="a" * 64,
+        environment="prod",
+        ksef_number=KSEF,
+        context_nip="7010000000",
+    )
+    assert left != right
+
+
+def test_renderer_error_is_not_a_successful_pdf(db: Session, tmp_path) -> None:
+    row = _purchase(db, number=KSEF)
+    KSeFSourceArchiveService(db).archive(
+        context_nip=NIP,
+        ksef_number=KSEF,
+        xml_bytes=_fa("FA (3)"),
+        source="import",
+        invoice_id=row.id,
+    )
+
+    def broken(xml_bytes: bytes, *, ksef_number: str, qr_url: str | None):
+        raise KSeFOfficialPdfError("renderer")
+
+    result = render_purchase_source_pdf(
+        db,
+        _domain(row),
+        actor=ACTOR,
+        company_nip=NIP,
+        environment="prod",
+        cache_dir=tmp_path,
+        official_renderer=broken,
+    )
+    assert result.status == "unavailable"
+    assert result.reason == "renderer"
+    assert result.pdf == b""
+    assert list(tmp_path.glob("*.pdf")) == []
+    assert "SYN-LONG-TEXT" not in result.html
+    assert "NIE-POKAZUJ" not in result.html
+
+
+def test_missing_xml_stays_on_legacy_gate(db: Session) -> None:
+    row = _purchase(db, number=KSEF)
+    result = render_purchase_source_pdf(
+        db, _domain(row), actor=ACTOR, company_nip=NIP, environment="prod"
+    )
+    assert result.status == "legacy"
+    assert result.reason == "missing_xml"
+
+
+def test_nip_and_hash_mismatch_hide_source(db: Session) -> None:
+    row = _purchase(db, number=KSEF)
+    service = KSeFSourceArchiveService(db)
+    service.archive(
+        context_nip=NIP,
+        ksef_number=KSEF,
+        xml_bytes=_fa("FA (3)"),
+        source="import",
+        invoice_id=row.id,
+    )
+    foreign = render_purchase_source_pdf(
+        db, _domain(row), actor=ACTOR, company_nip="7010000000", environment="prod"
+    )
+    assert foreign.status == "unavailable"
+    assert "SYN-LONG-TEXT" not in foreign.html
+    stored = db.execute(select(KSeFSourceDocumentORM)).scalar_one()
+    stored.xml_sha256 = "b" * 64
+    db.flush()
+    mismatched = render_purchase_source_pdf(
+        db, _domain(row), actor=ACTOR, company_nip=NIP, environment="prod"
+    )
+    assert mismatched.reason == "hash_mismatch"
+    assert mismatched.pdf == b""
 
 
 def test_doctype_is_not_expanded() -> None:
@@ -273,25 +527,12 @@ def test_doctype_is_not_expanded() -> None:
 <Faktura>&xxe;</Faktura>"""
     with pytest.raises(Exception):
         parse_source_xml(xml)
-    html, status = render_source_html(
-        xml,
-        ksef_number=KSEF,
-        context_nip=NIP,
-        schema="unparsed",
-        xml_sha256="c" * 64,
-        fetched_at=datetime(2026, 12, 2, tzinfo=UTC),
-        environment="test",
-    )
-    assert status == "unavailable"
-    assert "root:" not in html
-    assert "/etc/passwd" not in html
-    assert "Wizualizacja niedostępna" in html
 
 
-def test_archive_is_idempotent_and_does_not_replace_bytes(db: Session) -> None:
+def test_archive_keeps_original_bytes_and_link_savepoint(db: Session) -> None:
     service = KSeFSourceArchiveService(db)
-    original = _fa("FA (3)", "KEEP")
-    other = _fa("FA (3)", "OTHER")
+    original = _fa("FA (3)")
+    other = original.replace(b"FV-SYN-001", b"FV-SYN-009")
     assert (
         service.archive(
             context_nip=NIP, ksef_number=KSEF, xml_bytes=original, source="import"
@@ -310,18 +551,66 @@ def test_archive_is_idempotent_and_does_not_replace_bytes(db: Session) -> None:
         )
         == "conflict"
     )
-    rows = list(db.execute(select(KSeFSourceDocumentORM)).scalars())
-    assert len(rows) == 1
-    assert bytes(rows[0].xml_content) == original
-    assert rows[0].schema_version == "FA(3)"
-    assert len(rows[0].xml_sha256) == 64
+    row = db.execute(select(KSeFSourceDocumentORM)).scalar_one()
+    assert bytes(row.xml_content) == original
+
+    first = _purchase(db, number=KSEF)
+    second = _purchase(db, number=ADVANCE)
+    assert (
+        service.archive(
+            context_nip=NIP,
+            ksef_number=KSEF,
+            xml_bytes=original,
+            source="import",
+            invoice_id=first.id,
+        )
+        == "linked"
+    )
+    assert (
+        service.archive(
+            context_nip=NIP,
+            ksef_number=ADVANCE,
+            xml_bytes=_fa("FA (3)"),
+            source="backfill",
+            invoice_id=second.id,
+        )
+        == "stored"
+    )
+    contested = db.execute(
+        select(KSeFSourceDocumentORM).where(KSeFSourceDocumentORM.ksef_number == KSEF)
+    ).scalar_one()
+    contested.invoice_id = None
+    db.flush()
+    assert (
+        service._keep_original(contested, contested.xml_sha256, second.id) == "exists"
+    )
+    db.execute(text("SELECT 1"))
+    db.refresh(contested)
+    db.refresh(first)
+    db.refresh(second)
+    assert contested.invoice_id is None
+    assert first.totals_json["total_gross"] == "184.50"
+    assert second.totals_json["total_gross"] == "184.50"
+
+
+def test_ambiguous_ksef_number_is_not_linked(db: Session) -> None:
+    service = KSeFSourceArchiveService(db)
+    _purchase(db, number=KSEF)
+    _purchase(db, number=KSEF)
+    assert (
+        service.archive(
+            context_nip=NIP, ksef_number=KSEF, xml_bytes=_fa("FA (3)"), source="import"
+        )
+        == "stored"
+    )
+    row = db.execute(select(KSeFSourceDocumentORM)).scalar_one()
+    assert row.invoice_id is None
 
 
 def test_archive_rejects_oversized_without_partial_store(db: Session) -> None:
-    service = KSeFSourceArchiveService(db)
     huge = b"<Faktura>" + (b"A" * (MAX_XML_BYTES + 1))
     assert (
-        service.archive(
+        KSeFSourceArchiveService(db).archive(
             context_nip=NIP, ksef_number=KSEF, xml_bytes=huge, source="import"
         )
         == "rejected"
@@ -329,143 +618,64 @@ def test_archive_rejects_oversized_without_partial_store(db: Session) -> None:
     assert list(db.execute(select(KSeFSourceDocumentORM)).scalars()) == []
 
 
-def test_backfill_does_not_touch_invoice_totals(db: Session) -> None:
-    kept = _purchase(db, number="5250000000-20260315-KEEP-01", gross="10.00")
-    missing = _purchase(db, number="5250000000-20260315-MISS-01", gross="77.00")
-    service = KSeFSourceArchiveService(db)
-    service.archive(
-        context_nip=NIP,
-        ksef_number=kept.ksef_reference_number,
-        xml_bytes=_fa("FA (3)", "KEEP"),
-        source="import",
-        invoice_id=kept.id,
+def test_backfill_filters_context_before_limit_and_skips_failed_oldest(
+    db: Session,
+) -> None:
+    foreign = _purchase(
+        db,
+        number="5250000000-20260315-ABCDEF-123456-04",
+        buyer="7010000000",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
     )
+    oldest = _purchase(
+        db,
+        number="5250000000-20260315-ABCDEF-123456-05",
+        created_at=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    later = _purchase(
+        db,
+        number="5250000000-20260315-ABCDEF-123456-06",
+        created_at=datetime(2026, 1, 3, tzinfo=UTC),
+    )
+    service = KSeFSourceArchiveService(db)
+    coverage = service.coverage(NIP)
+    assert coverage["missing"] == 2
+    assert coverage["excluded_identity"] == 1
+
     calls: list[str] = []
 
     def download(number: str) -> bytes:
         calls.append(number)
-        return _fa("FA (2)", "MISS")
+        if number == oldest.ksef_reference_number:
+            raise KSeFClientError("temporary")
+        return _fa("FA (3)")
 
-    result = service.backfill_missing(context_nip=NIP, download_xml=download, limit=20)
-    db.refresh(kept)
-    db.refresh(missing)
-    assert calls == [missing.ksef_reference_number]
-    assert result["stored"] == 1
-    assert kept.totals_json["total_gross"] == "10.00"
-    assert missing.totals_json["total_gross"] == "77.00"
-    assert missing.payment_status == "unpaid"
-    assert missing.due_date == date(2026, 4, 15)
+    first = service.backfill_missing(context_nip=NIP, download_xml=download, limit=1)
+    assert calls == [oldest.ksef_reference_number]
+    assert foreign.ksef_reference_number not in calls
+    assert first["errors"] == 1
+    second = service.backfill_missing(context_nip=NIP, download_xml=download, limit=1)
+    assert second["stored"] == 1
+    assert calls[-1] == later.ksef_reference_number
+    db.refresh(later)
+    assert later.totals_json["total_gross"] == "184.50"
+    assert later.payment_status == "unpaid"
+    assert service.coverage(NIP)["unresolved_failures"] == 1
 
 
-def test_backfill_stops_on_rate_limit_and_skips_foreign_nip(db: Session) -> None:
-    _purchase(db, number="5250000000-20260315-RATE-01")
-    foreign = _purchase(db, number="5250000000-20260315-NIP-01", buyer="7010000000")
-    service = KSeFSourceArchiveService(db)
+def test_backfill_stops_on_rate_limit(db: Session) -> None:
+    _purchase(db, number=KSEF)
 
     def boom(_number: str) -> bytes:
         raise KSeFRateLimitDeferredError("429", retry_after_seconds=30)
 
-    limited = service.backfill_missing(context_nip=NIP, download_xml=boom, limit=20)
-    assert limited["rate_limited"] is True
-    assert limited["retry_after_seconds"] == 30
-    assert limited["stored"] == 0
-
-    calls: list[str] = []
-    isolated = service.backfill_missing(
-        context_nip=NIP,
-        download_xml=lambda number: calls.append(number) or _fa("FA (3)", "NIP"),
-        limit=20,
+    result = KSeFSourceArchiveService(db).backfill_missing(
+        context_nip=NIP, download_xml=boom, limit=20
     )
-    assert foreign.ksef_reference_number not in calls
-    assert isolated["skipped_nip"] >= 1
-
-
-def test_missing_xml_and_nip_isolation_do_not_fall_back_to_snapshot(
-    db: Session,
-) -> None:
-    row = _purchase(db, number=KSEF)
-    domain = _domain(row)
-    html, status = render_purchase_source_html(
-        db, domain, company_nip=NIP, environment="prod"
-    )
-    assert status == "unavailable"
-    assert "Wizualizacja niedostępna" in html
-    assert "NIE-POKAZUJ-SNAP-SPRZEDAWCY" not in html
-    assert "pozycja-domenowa" not in html
-
-    service = KSeFSourceArchiveService(db)
-    service.archive(
-        context_nip=NIP,
-        ksef_number=KSEF,
-        xml_bytes=_fa("FA (3)", "ISO"),
-        source="import",
-        invoice_id=row.id,
-    )
-    foreign_html, foreign_status = render_purchase_source_html(
-        db, domain, company_nip="7010000000", environment="prod"
-    )
-    assert foreign_status == "unavailable"
-    assert "POZA-SZABLONEM-ISO" not in foreign_html
-    own_html, own_status = render_purchase_source_html(
-        db, domain, company_nip=NIP, environment="prod"
-    )
-    assert own_status == "ready"
-    assert "POZA-SZABLONEM-ISO" in own_html
-    assert "NIE-POKAZUJ-SNAP-SPRZEDAWCY" not in own_html
-
-
-def test_pdf_cache_and_inline_filename(db: Session, tmp_path) -> None:
-    row = _purchase(db, number=KSEF)
-    service = KSeFSourceArchiveService(db)
-    service.archive(
-        context_nip=NIP,
-        ksef_number=KSEF,
-        xml_bytes=_fa("FA (3)", "CACHE"),
-        source="import",
-        invoice_id=row.id,
-    )
-    seen: list[int] = []
-
-    def writer(html: str) -> bytes:
-        seen.append(len(html))
-        assert "POZA-SZABLONEM-CACHE" in html
-        return b"%PDF-1.4\ncached\n%%EOF"
-
-    domain = _domain(row)
-    first, filename, status = render_purchase_source_pdf(
-        db,
-        domain,
-        company_nip=NIP,
-        environment="prod",
-        cache_dir=tmp_path,
-        pdf_writer=writer,
-    )
-    second, filename2, status2 = render_purchase_source_pdf(
-        db,
-        domain,
-        company_nip=NIP,
-        environment="prod",
-        cache_dir=tmp_path,
-        pdf_writer=writer,
-    )
-    assert status == status2 == "ready"
-    assert first == second == b"%PDF-1.4\ncached\n%%EOF"
-    assert filename == filename2
-    assert filename.startswith("ksef-")
-    assert "/" not in filename and ".." not in filename
-    assert len(seen) == 1
-    other_env, _, _ = render_purchase_source_pdf(
-        db,
-        domain,
-        company_nip=NIP,
-        environment="test",
-        cache_dir=tmp_path,
-        pdf_writer=writer,
-    )
-    assert other_env.startswith(b"%PDF")
-    assert len(seen) == 2
-    mode = (tmp_path / next(tmp_path.glob("*.pdf"))).stat().st_mode & 0o777
-    assert mode == 0o600
+    assert result["rate_limited"] is True
+    assert result["retry_after_seconds"] == 30
+    assert result["stored"] == 0
+    assert result["unresolved_failures"] == 0
 
 
 def test_sale_classic_template_remains_available() -> None:
@@ -501,30 +711,66 @@ def test_sale_classic_template_remains_available() -> None:
     assert "Pozycja sprzedazy" in html
 
 
-def test_renderer_error_does_not_emit_domain_invoice(db: Session, tmp_path) -> None:
+def test_pdf_endpoint_checks_actor_not_only_company_nip(
+    db: Session, monkeypatch
+) -> None:
     row = _purchase(db, number=KSEF)
+    xml = _fa("FA (3)")
     KSeFSourceArchiveService(db).archive(
         context_nip=NIP,
         ksef_number=KSEF,
-        xml_bytes=_fa("FA (3)", "ERR"),
+        xml_bytes=xml,
         source="import",
         invoice_id=row.id,
     )
+    domain = _domain(row)
+    monkeypatch.setattr(settings, "seller_nip", NIP)
+    monkeypatch.setattr(settings, "ksef_environment", "prod")
+    monkeypatch.setattr(settings, "ksef_source_visualization", "source")
 
-    def broken(_html: str) -> bytes:
-        raise RuntimeError("pdfmake down")
+    class _Invoices:
+        def get_invoice(self, _invoice_id):
+            return domain
 
-    pdf, _filename, status = render_purchase_source_pdf(
-        db,
-        _domain(row),
-        company_nip=NIP,
-        environment="prod",
-        cache_dir=tmp_path,
-        pdf_writer=broken,
-    )
-    assert status == "unavailable"
-    assert pdf.startswith(b"%PDF")
-    assert b"POZA-SZABLONEM-ERR" not in pdf
-    assert b"NIE-POKAZUJ" not in pdf
-    assert b"pozycja-domenowa" not in pdf
-    assert list(tmp_path.glob("*.pdf")) == []
+        def compute_remaining_amounts(self, _invoices):
+            return {}
+
+    class _Settings:
+        def get_settings(self):
+            return {"seller_bank_account": "00000000000000000000000000"}
+
+    def _session():
+        yield db
+
+    app.dependency_overrides[get_db_session] = _session
+    app.dependency_overrides[get_invoice_service] = lambda: _Invoices()
+    app.dependency_overrides[get_settings_service] = lambda: _Settings()
+    try:
+        anonymous = TestClient(app)
+        denied = anonymous.get(f"/api/v1/invoices/{row.id}/pdf")
+        assert denied.status_code == 401
+
+        app.dependency_overrides[get_current_user] = lambda: ACTOR
+        client = TestClient(app)
+        ok = client.get(f"/api/v1/invoices/{row.id}/pdf")
+        assert ok.status_code == 200, ok.text[:200]
+        assert ok.content.startswith(b"%PDF")
+        assert ok.headers["x-ifg-ksef-visualization"] == "official"
+        assert "SYN-LONG-TEXT" in compact_text(_pdf_text(ok.content))
+
+        monkeypatch.setattr(settings, "seller_nip", "7010000000")
+        hidden = client.get(f"/api/v1/invoices/{row.id}/pdf")
+        assert hidden.status_code == 403
+        assert not hidden.content.startswith(b"%PDF")
+        assert b"SYN-LONG-TEXT" not in hidden.content
+        assert b"NIE-POKAZUJ" not in hidden.content
+
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+            user_id=str(uuid.uuid4()), username="empty", role=""
+        )
+        monkeypatch.setattr(settings, "seller_nip", NIP)
+        forbidden = client.get(f"/api/v1/invoices/{row.id}/pdf")
+        assert forbidden.status_code == 403
+        assert b"SYN-LONG-TEXT" not in forbidden.content
+    finally:
+        app.dependency_overrides.clear()

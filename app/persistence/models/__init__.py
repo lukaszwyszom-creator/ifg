@@ -19,6 +19,7 @@ from app.persistence.models.invoice_advance_link import InvoiceAdvanceLinkORM
 from app.persistence.models.invoice_item import InvoiceItemORM
 from app.persistence.models.ksef_session import KSeFSessionORM
 from app.persistence.models.ksef_source_document import KSeFSourceDocumentORM
+from app.persistence.models.ksef_source_fetch_attempt import KSeFSourceFetchAttemptORM
 from app.persistence.models.ksef_sync_state import KSeFSyncStateORM
 from app.persistence.models.purchase_sync_notification import PurchaseSyncNotificationORM
 from app.persistence.models.payment_allocation import PaymentAllocationORM
@@ -48,6 +49,7 @@ __all__ = [
     "InvoiceORM",
     "KSeFSessionORM",
     "KSeFSourceDocumentORM",
+    "KSeFSourceFetchAttemptORM",
     "KSeFSyncStateORM",
     "PurchaseSyncNotificationORM",
     "PaymentAllocationORM",

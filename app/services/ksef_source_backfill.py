@@ -28,16 +28,17 @@ from app.services.ksef_transmission_journal_service import (
 )
 
 
-def count_missing(context_nip: str) -> int:
+def coverage(context_nip: str) -> dict[str, int]:
     nip = normalize_nip(context_nip)
     if not nip:
-        return 0
+        return {
+            "archived": 0,
+            "missing": 0,
+            "unresolved_failures": 0,
+            "excluded_identity": 0,
+        }
     with session_scope() as db:
-        rows = KSeFSourceArchiveService(db).repo.list_purchase_invoices_missing_source(
-            context_nip=nip,
-            limit=50,
-        )
-        return len(rows)
+        return KSeFSourceArchiveService(db).coverage(nip)
 
 
 def apply_backfill(*, context_nip: str, limit: int) -> dict:
@@ -94,21 +95,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": "missing_context_nip"}))
         return 2
     if not args.apply:
-        print(
-            json.dumps(
-                {
-                    "mode": "dry-run",
-                    "context_nip": nip,
-                    "missing_sample": count_missing(nip),
-                }
-            )
-        )
+        _print_coverage(nip)
         return 0
     result = apply_backfill(context_nip=nip, limit=args.limit)
     public = {key: value for key, value in result.items() if key != "context_nip"}
     public["mode"] = "apply"
     print(json.dumps(public))
     return 0
+
+
+def _print_coverage(nip: str) -> None:
+    report = coverage(nip)
+    report["mode"] = "dry-run"
+    print(json.dumps(report))
 
 
 if __name__ == "__main__":

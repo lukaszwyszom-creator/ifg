@@ -1,3 +1,10 @@
+FROM node:22-bookworm-slim AS ksefpdf
+WORKDIR /tools/ksef-official-pdf
+COPY tools/ksef-official-pdf/package.json tools/ksef-official-pdf/package-lock.json ./
+RUN npm ci --omit=dev
+COPY tools/ksef-official-pdf/render.mjs ./render.mjs
+COPY tools/ksef-official-pdf/vendor ./vendor
+
 FROM python:3.13-slim
 
 ARG IFG_GIT_COMMIT=unknown
@@ -28,6 +35,9 @@ COPY app ./app
 
 COPY alembic.ini ./
 COPY alembic ./alembic
+COPY --from=ksefpdf /usr/local/bin/node /usr/local/bin/node
+COPY --from=ksefpdf /tools/ksef-official-pdf /app/tools/ksef-official-pdf
+ENV IFG_KSEF_PDF_TOOL_DIR=/app/tools/ksef-official-pdf
 
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
     && pip install --no-cache-dir --no-build-isolation .

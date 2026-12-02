@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     initial_admin_password: str | None = Field(default=None, alias="INITIAL_ADMIN_PASSWORD")
 
     ksef_environment: str = Field(default="test", alias="KSEF_ENVIRONMENT")
+    # legacy: dotychczasowy PDF zakupu. source: wizualizacja MF po zarchiwizowaniu XML.
+    ksef_source_visualization: str = Field(
+        default="legacy", alias="IFG_KSEF_SOURCE_VISUALIZATION"
+    )
     ksef_auth_token: str | None = Field(default=None, alias="KSEF_AUTH_TOKEN")
     ksef_timeout_seconds: int = Field(default=30, alias="KSEF_TIMEOUT_SECONDS")
     ksef_auth_redeem_timeout_seconds: int = Field(default=120, alias="KSEF_AUTH_REDEEM_TIMEOUT_SECONDS")

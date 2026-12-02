@@ -1,0 +1,9 @@
+{
+  "name": "ifg-ksef-official-pdf",
+  "private": true,
+  "type": "module",
+  "description": "Lokalny adapter oficjalnego CIRFMF/ksef-pdf-generator 1.1.48. Nie wysyła XML poza proces.",
+  "dependencies": {
+    "pdfjs-dist": "4.10.38"
+  }
+}

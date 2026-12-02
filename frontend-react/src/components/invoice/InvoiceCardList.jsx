@@ -406,23 +406,61 @@ export default function InvoiceCardList({
     });
   };
 
+  const [bulkErrors, setBulkErrors] = useState([]);
+
+  const purchasePdfName = (invoice) => {
+    const raw = invoice.ksef_reference_number || invoice.number_local || invoice.id;
+    const cleaned = String(raw).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+|[._]+$/g, '').slice(0, 80);
+    return `ksef-${cleaned || 'faktura'}.pdf`;
+  };
+
+  const pdfFailureLabel = (invoice, err) => {
+    const name = invoice.ksef_reference_number || invoice.number_local || invoice.id;
+    let reason = '';
+    const data = err?.response?.data;
+    if (data instanceof ArrayBuffer) {
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(data));
+        reason = parsed.reason ? ` (${parsed.reason})` : '';
+      } catch {
+        reason = '';
+      }
+    }
+    return `${name}${reason}`;
+  };
+
   const handleBulkSave = async () => {
     if (selected.size === 0) return;
     setBulkBusy(true);
+    setBulkErrors([]);
     const invoices = [...selected]
       .map((id) => preparedItems.find((e) => e.invoice.id === id)?.invoice)
       .filter(Boolean);
     const zip = new JSZip();
+    const failures = [];
+    const usedNames = new Set();
     for (const invoice of invoices) {
       try {
         const arrayBuffer = await invoicesApi.getPdf(invoice.id);
-        const rawName = invoice.number_local || invoice.id;
-        const safeName = String(rawName).replace(/[/\\:*?"<>|]/g, '_');
-        zip.file(`${safeName}.pdf`, arrayBuffer);
+        const bytes = new Uint8Array(arrayBuffer);
+        const header = String.fromCharCode(...bytes.slice(0, 5));
+        if (header !== '%PDF-') {
+          failures.push(pdfFailureLabel(invoice));
+          continue;
+        }
+        let safeName = direction === 'purchase'
+          ? purchasePdfName(invoice)
+          : `${String(invoice.number_local || invoice.id).replace(/[/\\:*?"<>|]/g, '_')}.pdf`;
+        if (usedNames.has(safeName)) {
+          safeName = safeName.replace(/\.pdf$/, `-${usedNames.size}.pdf`);
+        }
+        usedNames.add(safeName);
+        zip.file(safeName, arrayBuffer);
       } catch (err) {
-        console.error('Błąd pobierania PDF:', err);
+        failures.push(pdfFailureLabel(invoice, err));
       }
     }
+    setBulkErrors(failures);
     try {
       const blob = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(blob);
@@ -622,6 +660,11 @@ export default function InvoiceCardList({
           >
             Zapisz zaznaczone
           </button>
+          {bulkErrors.length > 0 && (
+            <span className={styles.bulkCount}>
+              Nie zapisano: {bulkErrors.join(', ')}
+            </span>
+          )}
         </div>
       )}
       <div className={`${styles.headerRow} ${styles.invoiceGrid}`}>

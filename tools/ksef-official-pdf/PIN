@@ -1,0 +1,6 @@
+version=1.1.48
+commit=1a54343d8cf3ab4532b344b5540458c97fbfaf01
+source=https://github.com/CIRFMF/ksef-pdf-generator
+tag=release/1.1.48
+license=MIT
+bundle=vendor/ksef-fe-invoice-converter.js

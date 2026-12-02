@@ -33,8 +33,12 @@ test('sprzedaż zachowuje Podgląd i pobieranie PDF', () => {
   assert.match(jsx, /PDF ↓/);
 });
 
-test('zapis zbiorczy zakupów nadal pakuje PDF z nowego endpointu', () => {
+test('zapis zbiorczy zakupów pakuje tylko prawdziwy PDF i pokazuje błąd pozycji', () => {
   assert.match(jsx, /Zapisz zaznaczone/);
   assert.match(jsx, /new JSZip\(\)/);
   assert.match(jsx, /invoicesApi\.getPdf\(invoice\.id\)/);
+  assert.match(jsx, /%PDF-/);
+  assert.match(jsx, /Nie zapisano/);
+  assert.match(jsx, /purchasePdfName/);
+  assert.equal(jsx.includes('win.print('), false);
 });

@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -32,10 +32,7 @@ from app.schemas.invoice import (
 from app.services.idempotency_service import DuplicateRequestError, IdempotencyService
 from app.services.invoice_service import InvoiceService
 from app.services.ksef_qr import resolve_submitted_fa3_xml
-from app.services.ksef_source_pdf import (
-    render_purchase_source_html,
-    render_purchase_source_pdf,
-)
+from app.services.ksef_source_pdf import render_purchase_source_pdf
 from app.services.payment_service import PaymentService
 from app.services.pdf_service import (
     render_invoice_html,
@@ -272,25 +269,175 @@ def update_invoice(
     return _invoice_response(invoice, invoice_service, payment_service)
 
 
+def _source_visualization_enabled() -> bool:
+    return (settings.ksef_source_visualization or "legacy").strip().lower() == "source"
+
+
+def _classic_purchase_render_inputs(
+    session: Session,
+    invoice: Invoice,
+    invoice_service: InvoiceService,
+    settings_service: SettingsService,
+) -> tuple[InvoiceResponse, str | None]:
+    remaining_map = invoice_service.compute_remaining_amounts([invoice])
+    schema = InvoiceResponse.from_domain(
+        invoice, remaining_amount=remaining_map.get(invoice.id)
+    )
+    company_bank = settings_service.get_settings().get("seller_bank_account")
+    bank_account = resolve_seller_bank_account_for_render(
+        schema,
+        company_bank_account=company_bank,
+    )
+    return schema, bank_account
+
+
+def _unavailable_visualization(reason: str) -> JSONResponse:
+    status_code = (
+        403 if reason in {"nip_mismatch", "forbidden", "identity_mismatch"} else 409
+    )
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "unavailable", "reason": reason},
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def _purchase_preview(
+    session: Session,
+    invoice: Invoice,
+    invoice_service: InvoiceService,
+    settings_service: SettingsService,
+    actor: AuthenticatedUser,
+) -> Response:
+    if not _source_visualization_enabled():
+        schema, bank_account = _classic_purchase_render_inputs(
+            session, invoice, invoice_service, settings_service
+        )
+        html = render_invoice_html(
+            schema,
+            seller_bank_account=bank_account,
+            ksef_xml_bytes=_ksef_xml_bytes_for_invoice(session, invoice.id),
+            ksef_environment=settings.ksef_environment,
+        )
+        return HTMLResponse(
+            content=html,
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-IFG-KSeF-Visualization": "legacy",
+            },
+        )
+    visualized = render_purchase_source_pdf(
+        session,
+        invoice,
+        actor=actor,
+        company_nip=settings.seller_nip,
+        environment=settings.ksef_environment,
+    )
+    if visualized.status == "legacy":
+        schema, bank_account = _classic_purchase_render_inputs(
+            session, invoice, invoice_service, settings_service
+        )
+        html = render_invoice_html(
+            schema,
+            seller_bank_account=bank_account,
+            ksef_xml_bytes=_ksef_xml_bytes_for_invoice(session, invoice.id),
+            ksef_environment=settings.ksef_environment,
+        )
+        return HTMLResponse(
+            content=html,
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-IFG-KSeF-Visualization": "legacy-pending-archive",
+            },
+        )
+    if visualized.status != "ready":
+        return _unavailable_visualization(visualized.reason)
+    return HTMLResponse(
+        content=(
+            '<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"/>'
+            "<title>Wizualizacja KSeF</title></head><body>"
+            "<p>Wizualizacja tej faktury jest dokumentem PDF.</p></body></html>"
+        ),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-IFG-KSeF-Visualization": "official",
+        },
+    )
+
+
+def _purchase_pdf(
+    session: Session,
+    invoice: Invoice,
+    invoice_service: InvoiceService,
+    settings_service: SettingsService,
+    actor: AuthenticatedUser,
+) -> Response:
+    schema, bank_account = _classic_purchase_render_inputs(
+        session, invoice, invoice_service, settings_service
+    )
+    if not _source_visualization_enabled():
+        pdf_bytes = render_invoice_pdf(
+            schema,
+            seller_bank_account=bank_account,
+            ksef_xml_bytes=_ksef_xml_bytes_for_invoice(session, invoice.id),
+            ksef_environment=settings.ksef_environment,
+        )
+        filename = f"faktura-{schema.number_local or schema.id}.pdf"
+        return _inline_pdf(pdf_bytes, filename, "legacy")
+    visualized = render_purchase_source_pdf(
+        session,
+        invoice,
+        actor=actor,
+        company_nip=settings.seller_nip,
+        environment=settings.ksef_environment,
+    )
+    if visualized.status == "legacy":
+        pdf_bytes = render_invoice_pdf(
+            schema,
+            seller_bank_account=bank_account,
+            ksef_xml_bytes=_ksef_xml_bytes_for_invoice(session, invoice.id),
+            ksef_environment=settings.ksef_environment,
+        )
+        filename = f"faktura-{schema.number_local or schema.id}.pdf"
+        return _inline_pdf(pdf_bytes, filename, "legacy-pending-archive")
+    if visualized.status != "ready":
+        return _unavailable_visualization(visualized.reason)
+    return _inline_pdf(visualized.pdf, visualized.filename, "official")
+
+
+def _inline_pdf(pdf_bytes: bytes, filename: str, visualization: str) -> Response:
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-IFG-KSeF-Visualization": visualization,
+        },
+    )
+
+
 @router.get("/{invoice_id}/preview", response_class=HTMLResponse)
 def get_invoice_preview(
     invoice_id: UUID,
     session: Annotated[Session, Depends(get_db_session)] = ...,
     invoice_service: Annotated[InvoiceService, Depends(get_invoice_service)] = ...,
     settings_service: Annotated[SettingsService, Depends(get_settings_service)] = ...,
-    _: Annotated[AuthenticatedUser, Depends(get_current_user)] = ...,
+    actor: Annotated[AuthenticatedUser, Depends(get_current_user)] = ...,
 ) -> HTMLResponse:
     """Podgląd HTML faktury — otwierany w nowej karcie, gotowy do druku (Ctrl+P)."""
     invoice = invoice_service.get_invoice(invoice_id)
     if (invoice.direction or "sale") == "purchase":
-        html, _status = render_purchase_source_html(
+        return _purchase_preview(
             session,
             invoice,
-            company_nip=settings.seller_nip,
-            environment=settings.ksef_environment,
-        )
-        return HTMLResponse(
-            content=html, headers={"Cache-Control": "private, no-store"}
+            invoice_service,
+            settings_service,
+            actor,
         )
     remaining_map = invoice_service.compute_remaining_amounts([invoice])
     schema = InvoiceResponse.from_domain(
@@ -316,25 +463,17 @@ def get_invoice_pdf(
     session: Annotated[Session, Depends(get_db_session)] = ...,
     invoice_service: Annotated[InvoiceService, Depends(get_invoice_service)] = ...,
     settings_service: Annotated[SettingsService, Depends(get_settings_service)] = ...,
-    _: Annotated[AuthenticatedUser, Depends(get_current_user)] = ...,
+    actor: Annotated[AuthenticatedUser, Depends(get_current_user)] = ...,
 ) -> Response:
     """Pobierz fakturę jako plik PDF (application/pdf)."""
     invoice = invoice_service.get_invoice(invoice_id)
     if (invoice.direction or "sale") == "purchase":
-        pdf_bytes, filename, _status = render_purchase_source_pdf(
+        return _purchase_pdf(
             session,
             invoice,
-            company_nip=settings.seller_nip,
-            environment=settings.ksef_environment,
-        )
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'inline; filename="{filename}"',
-                "Cache-Control": "private, no-store",
-                "X-Content-Type-Options": "nosniff",
-            },
+            invoice_service,
+            settings_service,
+            actor,
         )
     remaining_map = invoice_service.compute_remaining_amounts([invoice])
     schema = InvoiceResponse.from_domain(
