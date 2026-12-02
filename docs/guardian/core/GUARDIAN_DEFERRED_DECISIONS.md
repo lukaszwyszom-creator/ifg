@@ -107,7 +107,7 @@ Każdy wpis zawiera:
 | `id` | `GDD-0001`, `GDD-0002`, … |
 | `project` | np. `IFG` |
 | `module` | Moduł / obszar |
-| `type` | Architecture / UX / Performance / Refactor / Technical Debt / Process / Other |
+| `type` | Architecture / UX / Performance / Refactor / Technical Debt / Process / Reliability / Observability / Other |
 | `priority` | Low / Medium / High |
 | `status` | OPEN / DONE / CANCELLED |
 | `defer_reason` | Dlaczego odłożono |

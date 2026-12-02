@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -37,6 +38,8 @@ class TestDeferredDecisionEnums(unittest.TestCase):
     def test_coerce_enums(self):
         self.assertEqual(coerce_decision_type("architecture"), DeferredDecisionType.ARCHITECTURE)
         self.assertEqual(coerce_decision_type("Technical Debt"), DeferredDecisionType.TECHNICAL_DEBT)
+        self.assertEqual(coerce_decision_type("Reliability"), DeferredDecisionType.RELIABILITY)
+        self.assertEqual(coerce_decision_type("Observability"), DeferredDecisionType.OBSERVABILITY)
         self.assertEqual(coerce_priority("high"), DeferredPriority.HIGH)
 
 
@@ -212,6 +215,25 @@ class TestDeferredDecisionMigration(unittest.TestCase):
         handoff = next(item for item in store.items if item.id == "GDD-0001")
         self.assertEqual(handoff.module, "Guardian Handoff")
         self.assertEqual(handoff.status, DeferredDecisionStatus.DONE)
+
+    def test_registry_keeps_existing_types_and_gdd_0024(self):
+        root = Path(__file__).resolve().parents[2]
+        path = root / "docs" / "guardian" / "deferred_decisions.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        store = load_store(path)
+        self.assertEqual(
+            [item.type.value for item in store.items],
+            [item["type"] for item in raw["items"]],
+        )
+        by_id = {item.id: item for item in store.items}
+        self.assertEqual(by_id["GDD-0021"].type, DeferredDecisionType.RELIABILITY)
+        self.assertEqual(by_id["GDD-0022"].type, DeferredDecisionType.RELIABILITY)
+        self.assertEqual(by_id["GDD-0023"].type, DeferredDecisionType.OBSERVABILITY)
+        added = by_id["GDD-0024"]
+        self.assertEqual(added.type, DeferredDecisionType.TECHNICAL_DEBT)
+        self.assertEqual(added.status, DeferredDecisionStatus.OPEN)
+        self.assertEqual(added.project, "IFG")
+        self.assertIsNone(added.closed_at)
 
 
 class TestDeferredDecisionCli(unittest.TestCase):

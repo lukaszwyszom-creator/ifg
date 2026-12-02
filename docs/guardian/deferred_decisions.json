@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "next_id": 24,
+  "next_id": 25,
   "items": [
     {
       "id": "GDD-0001",
@@ -344,6 +344,21 @@
       "source": "Codex review PR #2 + LAMUS GWO-0010F preamble",
       "created_at": "2026-09-28",
       "closed_at": null
+    },
+    {
+      "id": "GDD-0024",
+      "project": "IFG",
+      "module": "Ksiegowosc zakupow",
+      "type": "Technical Debt",
+      "priority": "High",
+      "status": "OPEN",
+      "defer_reason": "Niezgodnosc jest wczesniejsza niz archiwum XML. Ten etap nie moze zmieniac kwot, VAT ani statusow.",
+      "description": "Trzy istniejace faktury zakupowe maja brutto inne niz suma netto i VAT. Zostaja bez korekty. Przed i po wdrozeniu archiwum liczby maja pozostac: zakupy 194, netto 317546.71, VAT 40858.82, brutto 311950.86, w tym 3 wiersze z roznica.",
+      "review_when": "Osobne GWO uzgodnienia ksiegowego, nie przy backfillu ani wlaczeniu wizualizacji source.",
+      "source": "GWO-IFG-KSEF-SOURCE-PDF-0001 preflight 2026-12-02",
+      "created_at": "2026-12-02",
+      "closed_at": null,
+      "lamus_status": "Odroczone (LAMUS)"
     }
   ]
 }

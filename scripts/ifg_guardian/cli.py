@@ -472,7 +472,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--type",
         required=True,
         dest="decision_type",
-        help="Architecture / UX / Performance / Refactor / Technical Debt / Process / Other",
+        help=(
+            "Architecture / UX / Performance / Refactor / Technical Debt / "
+            "Process / Reliability / Observability / Other"
+        ),
     )
     def_add.add_argument("--priority", default="Medium", help="Low / Medium / High")
     def_add.add_argument("--reason", required=True, dest="defer_reason", help="Why deferred")
