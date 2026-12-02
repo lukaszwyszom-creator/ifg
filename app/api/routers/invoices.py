@@ -9,7 +9,14 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db_session, get_idempotency_service, get_invoice_service, get_payment_service, get_settings_service
+from app.api.deps import (
+    get_current_user,
+    get_db_session,
+    get_idempotency_service,
+    get_invoice_service,
+    get_payment_service,
+    get_settings_service,
+)
 from app.core.config import settings
 from app.core.exceptions import ConflictError
 from app.core.security import AuthenticatedUser
@@ -25,6 +32,10 @@ from app.schemas.invoice import (
 from app.services.idempotency_service import DuplicateRequestError, IdempotencyService
 from app.services.invoice_service import InvoiceService
 from app.services.ksef_qr import resolve_submitted_fa3_xml
+from app.services.ksef_source_pdf import (
+    render_purchase_source_html,
+    render_purchase_source_pdf,
+)
 from app.services.payment_service import PaymentService
 from app.services.pdf_service import (
     render_invoice_html,
@@ -129,9 +140,9 @@ def list_invoices(
     ksef_errors: dict = {}
     if items:
         try:
-            ksef_errors = TransmissionRepository(session).get_latest_ksef_errors_for_invoices(
-                [invoice.id for invoice in items]
-            )
+            ksef_errors = TransmissionRepository(
+                session
+            ).get_latest_ksef_errors_for_invoices([invoice.id for invoice in items])
         except Exception:
             ksef_errors = {}
     # Agregacja po stronie backendu wyłącznie dla widoku 'open'
@@ -173,7 +184,9 @@ def create_invoice(
     body: InvoiceCreateRequest,
     invoice_service: Annotated[InvoiceService, Depends(get_invoice_service)] = ...,
     payment_service: Annotated[PaymentService, Depends(get_payment_service)] = ...,
-    idempotency_service: Annotated[IdempotencyService, Depends(get_idempotency_service)] = ...,
+    idempotency_service: Annotated[
+        IdempotencyService, Depends(get_idempotency_service)
+    ] = ...,
     actor: Annotated[AuthenticatedUser, Depends(get_current_user)] = ...,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> InvoiceResponse:
@@ -229,7 +242,9 @@ def mark_invoice_as_ready(
         invoice = invoice_service.mark_as_ready(invoice_id, actor)
         return InvoiceResponse.from_domain(invoice)
     except InvalidInvoiceError as exc:
-        raise InvalidInvoiceError(f"Nie można oznaczyć faktury jako gotowej: {exc.message}") from exc
+        raise InvalidInvoiceError(
+            f"Nie można oznaczyć faktury jako gotowej: {exc.message}"
+        ) from exc
     except InvalidStatusTransitionError as exc:
         raise ConflictError(exc.message) from exc
 
@@ -267,8 +282,20 @@ def get_invoice_preview(
 ) -> HTMLResponse:
     """Podgląd HTML faktury — otwierany w nowej karcie, gotowy do druku (Ctrl+P)."""
     invoice = invoice_service.get_invoice(invoice_id)
+    if (invoice.direction or "sale") == "purchase":
+        html, _status = render_purchase_source_html(
+            session,
+            invoice,
+            company_nip=settings.seller_nip,
+            environment=settings.ksef_environment,
+        )
+        return HTMLResponse(
+            content=html, headers={"Cache-Control": "private, no-store"}
+        )
     remaining_map = invoice_service.compute_remaining_amounts([invoice])
-    schema = InvoiceResponse.from_domain(invoice, remaining_amount=remaining_map.get(invoice.id))
+    schema = InvoiceResponse.from_domain(
+        invoice, remaining_amount=remaining_map.get(invoice.id)
+    )
     company_bank = settings_service.get_settings().get("seller_bank_account")
     bank_account = resolve_seller_bank_account_for_render(
         schema,
@@ -293,8 +320,26 @@ def get_invoice_pdf(
 ) -> Response:
     """Pobierz fakturę jako plik PDF (application/pdf)."""
     invoice = invoice_service.get_invoice(invoice_id)
+    if (invoice.direction or "sale") == "purchase":
+        pdf_bytes, filename, _status = render_purchase_source_pdf(
+            session,
+            invoice,
+            company_nip=settings.seller_nip,
+            environment=settings.ksef_environment,
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     remaining_map = invoice_service.compute_remaining_amounts([invoice])
-    schema = InvoiceResponse.from_domain(invoice, remaining_amount=remaining_map.get(invoice.id))
+    schema = InvoiceResponse.from_domain(
+        invoice, remaining_amount=remaining_map.get(invoice.id)
+    )
     company_bank = settings_service.get_settings().get("seller_bank_account")
     bank_account = resolve_seller_bank_account_for_render(
         schema,
@@ -312,4 +357,3 @@ def get_invoice_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
-

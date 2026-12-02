@@ -57,3 +57,6 @@ tmp/
 
 # Guardian runtime artifacts (local state, reports cache)
 .guardian/
+
+# Lokalny cache PDF wizualizacji KSeF (nie publiczny, bez treści w gicie)
+var/ksef_source_pdf_cache/

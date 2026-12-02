@@ -962,6 +962,7 @@ class KSeFSessionService:
                 actor_user_id=actor_user_id,
                 error_samples=error_samples,
                 audit=audit,
+                context_nip=nip,
             )
             if outcome == "saved":
                 saved += 1
@@ -982,6 +983,31 @@ class KSeFSessionService:
             "rate_limit_deferred": False,
         }
 
+    def _archive_purchase_source_xml(
+        self,
+        *,
+        context_nip: str,
+        ksef_reference_number: str,
+        xml_bytes: bytes,
+        invoice_id: UUID | None = None,
+    ) -> None:
+        """Zapis bajtów źródłowych. Błąd archiwum nie zmienia wyniku importu księgowego."""
+        try:
+            from app.services.ksef_source_archive import KSeFSourceArchiveService
+
+            KSeFSourceArchiveService(self.session).archive(
+                context_nip=context_nip,
+                ksef_number=ksef_reference_number,
+                xml_bytes=xml_bytes,
+                source="import",
+                invoice_id=invoice_id,
+            )
+        except Exception:
+            logger.warning(
+                "KSeF source archive skipped for %s",
+                ksef_reference_number,
+            )
+
     def _process_purchase_invoice_xml(
         self,
         *,
@@ -990,8 +1016,14 @@ class KSeFSessionService:
         actor_user_id: UUID | None,
         error_samples: list[str],
         audit: PurchaseSyncAudit | None = None,
+        context_nip: str = "",
     ) -> str:
         """Import pojedynczej faktury zakupowej. Zwraca saved|skipped_existing|skipped_parse."""
+        self._archive_purchase_source_xml(
+            context_nip=context_nip,
+            ksef_reference_number=ksef_reference_number,
+            xml_bytes=xml_bytes,
+        )
         if self.invoice_repository.exists_by_ksef_number(ksef_reference_number):
             logger.debug("KSeF sync: pomijam istniejącą fakturę %s", ksef_reference_number)
             if audit is not None:
@@ -1104,6 +1136,12 @@ class KSeFSessionService:
             )
 
             self.invoice_repository.add(invoice, source_system="ksef_import")
+            self._archive_purchase_source_xml(
+                context_nip=context_nip,
+                ksef_reference_number=ksef_reference_number,
+                xml_bytes=xml_bytes,
+                invoice_id=invoice.id,
+            )
             logger.info("KSeF sync: zapisano fakturę zakupową %s", ksef_reference_number)
             if audit is not None:
                 audit.record_saved(ksef_reference_number, invoice_id=invoice.id)

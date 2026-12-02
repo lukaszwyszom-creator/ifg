@@ -443,13 +443,12 @@ export default function InvoiceCardList({
     const invoices = [...selected]
       .map((id) => preparedItems.find((e) => e.invoice.id === id)?.invoice)
       .filter(Boolean);
-    // Otwieramy okna synchronicznie (w kontekście user-gesture) zanim pojawi się pierwszy await,
-    // co pozwala uniknąć blokowania popupów przez przeglądarkę.
+    // Okna powstają w geście użytkownika. PDF otwiera się inline, bez window.print().
     const windows = invoices.map(() => {
       const w = window.open('about:blank', '_blank');
       if (w) {
         w.opener = null;
-        w.document.write('<p>Ładowanie podglądu do druku\u2026</p>');
+        w.document.write('<p>Ładowanie PDF\u2026</p>');
         w.document.close();
       }
       return w;
@@ -458,20 +457,17 @@ export default function InvoiceCardList({
       invoices.map(async (invoice, i) => {
         const win = windows[i];
         try {
-          const html = await invoicesApi.getPreview(invoice.id);
-          const blob = new Blob([html], { type: 'text/html' });
+          const arrayBuffer = await invoicesApi.getPdf(invoice.id);
+          const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
           const url = URL.createObjectURL(blob);
           if (win) {
-            win.addEventListener('load', () => {
-              try { win.print(); } catch { /* ignoruj błąd print */ }
-              setTimeout(() => URL.revokeObjectURL(url), 60000);
-            }, { once: true });
             win.location.href = url;
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
           } else {
             URL.revokeObjectURL(url);
           }
         } catch (err) {
-          console.error('Błąd drukowania faktury:', err);
+          console.error('Błąd otwierania PDF:', err);
           if (win) win.close();
         }
       }),
@@ -517,6 +513,37 @@ export default function InvoiceCardList({
       setTimeout(() => URL.revokeObjectURL(url), 30000);
     } catch (err) {
       console.error('Błąd generowania PDF:', err);
+    } finally {
+      setPdfLoadingId(null);
+    }
+  };
+
+  const handleOpenPurchasePdf = async (e, invoice) => {
+    e.stopPropagation();
+    setPdfLoadingId(invoice.id);
+    const previewWindow = window.open('about:blank', '_blank');
+    if (previewWindow) {
+      previewWindow.opener = null;
+      previewWindow.document.write('<p>Ładowanie PDF...</p>');
+      previewWindow.document.close();
+    }
+    try {
+      const arrayBuffer = await invoicesApi.getPdf(invoice.id);
+      const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      if (previewWindow) {
+        previewWindow.location.href = url;
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      console.error('Błąd otwierania PDF:', err);
+      if (previewWindow) {
+        previewWindow.document.open();
+        previewWindow.document.write('<p>Nie udało się otworzyć PDF faktury.</p>');
+        previewWindow.document.close();
+      }
     } finally {
       setPdfLoadingId(null);
     }
@@ -583,9 +610,9 @@ export default function InvoiceCardList({
             className="btn btn-sm"
             onClick={handleBulkPrint}
             disabled={bulkBusy}
-            title="Otwórz podgląd zaznaczonych faktur do druku"
+            title="Otwórz PDF zaznaczonych faktur. Druk: Ctrl+P w przeglądarce."
           >
-            {bulkBusy ? <span className="spinner" style={{ width: 12, height: 12 }} /> : 'Drukuj zaznaczone'}
+            {bulkBusy ? <span className="spinner" style={{ width: 12, height: 12 }} /> : 'Otwórz zaznaczone'}
           </button>
           <button
             className="btn btn-sm"
@@ -748,30 +775,47 @@ export default function InvoiceCardList({
                 <div className={`${styles.cell} ${styles.invoiceCellPdf} ${styles.pdfCell}`}>
                   <span className={styles.label}>PDF</span>
                   <div className={styles.pdfActions}>
-                    <button
-                      className={`btn btn-sm ${styles.pdfButton}`}
-                      onClick={(e) => handleOpenPreview(e, invoice)}
-                      disabled={previewLoadingId === invoice.id}
-                      title="Podgląd faktury"
-                    >
-                      {previewLoadingId === invoice.id ? (
-                        <span className="spinner" style={{ width: 12, height: 12 }} />
-                      ) : (
-                        'Podgląd'
-                      )}
-                    </button>
-                    <button
-                      className={`btn btn-sm ${styles.pdfButton}`}
-                      disabled={pdfLoadingId === invoice.id}
-                      onClick={(e) => handleDownloadPdf(e, invoice)}
-                      title="Pobierz PDF"
-                    >
-                      {pdfLoadingId === invoice.id ? (
-                        <span className="spinner" style={{ width: 12, height: 12 }} />
-                      ) : (
-                        'PDF ↓'
-                      )}
-                    </button>
+                    {direction === 'purchase' ? (
+                      <button
+                        className={`btn btn-sm ${styles.pdfButton}`}
+                        onClick={(e) => handleOpenPurchasePdf(e, invoice)}
+                        disabled={pdfLoadingId === invoice.id}
+                        title="Otwórz PDF faktury źródłowej KSeF"
+                      >
+                        {pdfLoadingId === invoice.id ? (
+                          <span className="spinner" style={{ width: 12, height: 12 }} />
+                        ) : (
+                          'PDF'
+                        )}
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className={`btn btn-sm ${styles.pdfButton}`}
+                          onClick={(e) => handleOpenPreview(e, invoice)}
+                          disabled={previewLoadingId === invoice.id}
+                          title="Podgląd faktury"
+                        >
+                          {previewLoadingId === invoice.id ? (
+                            <span className="spinner" style={{ width: 12, height: 12 }} />
+                          ) : (
+                            'Podgląd'
+                          )}
+                        </button>
+                        <button
+                          className={`btn btn-sm ${styles.pdfButton}`}
+                          disabled={pdfLoadingId === invoice.id}
+                          onClick={(e) => handleDownloadPdf(e, invoice)}
+                          title="Pobierz PDF"
+                        >
+                          {pdfLoadingId === invoice.id ? (
+                            <span className="spinner" style={{ width: 12, height: 12 }} />
+                          ) : (
+                            'PDF ↓'
+                          )}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
