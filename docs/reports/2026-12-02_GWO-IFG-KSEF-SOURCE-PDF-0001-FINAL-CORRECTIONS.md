@@ -42,6 +42,8 @@ Nie włączać wizualizacji na podstawie samego `archived_rows == 194`.
 
 ## FINAL-CORRECTIONS-2
 
+Kod: `e49894f3aa186819cb8238bf3371185fc54d1105`
+
 Komentarze i processing instructions nie przerywają `schema_version()` ani przejścia po drzewie. Bajty XML zostają takie, jakie przyszły z KSeF. Tekst komentarza nie jest polem faktury.
 
 Kod QR jest odczytywany z wyrenderowanej strony (PDFium + zxing). Sam znacznik `/Image` w ProcSet nie wystarcza. Obcy obraz z prawidłową etykietą URL jest odrzucany. Krótkie liczby i daty nadal nie są dowodem pokrycia każdego elementu. Porównania z portalem nie było.
