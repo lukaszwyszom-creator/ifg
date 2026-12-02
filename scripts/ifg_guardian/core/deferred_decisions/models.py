@@ -13,6 +13,8 @@ class DeferredDecisionType(str, Enum):
     REFACTOR = "Refactor"
     TECHNICAL_DEBT = "Technical Debt"
     PROCESS = "Process"
+    RELIABILITY = "Reliability"
+    OBSERVABILITY = "Observability"
     OTHER = "Other"
 
 
@@ -36,6 +38,8 @@ _TYPE_ALIASES: dict[str, DeferredDecisionType] = {
     "technical": DeferredDecisionType.TECHNICAL_DEBT,
     "technical_debt": DeferredDecisionType.TECHNICAL_DEBT,
     "process": DeferredDecisionType.PROCESS,
+    "reliability": DeferredDecisionType.RELIABILITY,
+    "observability": DeferredDecisionType.OBSERVABILITY,
     "other": DeferredDecisionType.OTHER,
 }
 
