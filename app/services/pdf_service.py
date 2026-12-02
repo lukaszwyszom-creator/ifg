@@ -371,15 +371,16 @@ def render_invoice_html(
 ) -> str:
     """Dispatch presentation variant.
 
-    Sale invoices use the elegant Wydawnictwo Ikona sheet (GWO-0015).
+    Sale invoices use the approved visual (black rail, cream sheet).
     Purchase (and other non-sale) keep the classic modern template — no regression.
     """
     direction = (invoice.direction or "sale").strip().lower()
     if direction == "sale":
-        # GWO-0015O: production sale PDF/preview → locked underlay binder (0015N-D SoT)
-        from app.services.sale_invoice_locked_bind import render_sale_locked_html
+        from app.services.sale_invoice_approved_visual import (
+            render_sale_approved_invoice_html,
+        )
 
-        return render_sale_locked_html(
+        return render_sale_approved_invoice_html(
             invoice,
             seller_bank_account=seller_bank_account,
             ksef_xml_bytes=ksef_xml_bytes,
