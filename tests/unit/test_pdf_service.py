@@ -101,12 +101,12 @@ def test_html_basic_modern_invoice() -> None:
     html = render_invoice_html(_sample_invoice(), seller_bank_account=VALID_BANK)
     # Dynamic document_title slot (0015O-A) + parties + amount.
     assert "FV/1/2026" in html
-    assert "FAKTURA VAT" in html.split('data-visual-text="document_title"')[1].split("</div>")[0]
+    assert "Faktura VAT" in html.split('data-visual-text="document_title"')[1].split("</h1>")[0]
     assert "Ikona" in html or "IKONA" in html
     assert "Nabywca" in html
     assert 'data-visual-text="amount_due"' in html
-    assert "7 200,00 PLN" in html
-    assert 'data-invoice-template="sale-locked"' in html
+    assert "7 200,00 zł" in html
+    assert 'data-invoice-template="sale-approved-visual"' in html
     assert 'data-ifg-bound="yes"' in html
 
 
@@ -132,7 +132,7 @@ def test_html_line_numbers() -> None:
 
 def test_html_header_kind_sale_purchase_correction() -> None:
     sale = render_invoice_html(_sample_invoice(direction="sale"))
-    assert 'data-invoice-template="sale-locked"' in sale
+    assert 'data-invoice-template="sale-approved-visual"' in sale
     assert 'data-ifg-bound="yes"' in sale
     assert "seller-compact" not in sale
 
@@ -145,8 +145,8 @@ def test_html_header_kind_sale_purchase_correction() -> None:
         _sample_invoice(direction="sale", invoice_type="KOR", correction_reason="korekta")
     )
     # 0015O-A: dynamic document_title slot over baked underlay (geometry unchanged).
-    assert 'data-invoice-template="sale-locked"' in kor
-    assert "FAKTURA KORYGUJĄCA" in kor.split('data-visual-text="document_title"')[1].split("</div>")[0]
+    assert 'data-invoice-template="sale-approved-visual"' in kor
+    assert "Faktura korygująca" in kor.split('data-visual-text="document_title"')[1].split("</h1>")[0]
     # Purchase correction keeps classic modern kind label.
     kor_purchase = render_invoice_html(
         _sample_invoice(direction="purchase", invoice_type="KOR", correction_reason="korekta")
@@ -199,7 +199,7 @@ def test_html_sale_elegant_table_headers() -> None:
     assert 'data-stained-glass="provided"' in html
     assert "STAINED_GLASS_ASSET_REQUIRED" not in html
     assert "data:image/png;base64," in html
-    assert 'data-invoice-template="sale-locked"' in html
+    assert 'data-invoice-template="sale-approved-visual"' in html
 
 
 def test_html_jm_units_not_clipped_in_output() -> None:
@@ -275,7 +275,7 @@ def test_html_structured_address_without_freeform() -> None:
 def test_html_main_totals() -> None:
     # Locked sale: PL thousands; VAT title is underlay chrome; values are dynamic.
     html = render_invoice_html(_sample_invoice())
-    assert "7 200,00 PLN" in html
+    assert "7 200,00 zł" in html
     assert 'data-slot="vat_summary"' in html
     assert "6 857,14" in html
     assert "342,86" in html
@@ -284,7 +284,7 @@ def test_html_main_totals() -> None:
 def test_html_due_to_pay_block() -> None:
     html = render_invoice_html(_sample_invoice(), seller_bank_account=VALID_BANK)
     assert 'data-visual-text="amount_due"' in html
-    assert 'class="due-amount"' in html
+    assert 'class="amount-due-line"' in html
     # Bank/due/payment labels are underlay; dynamic values bound into field slots.
     assert VALID_BANK_DISPLAY in html
     assert "05.06.2026" in html  # due_date DD.MM.YYYY from sample invoice
@@ -295,7 +295,7 @@ def _due_amount_from_html(html: str) -> str:
     marker = 'data-visual-text="amount_due"'
     idx = html.index(marker)
     start = html.index(">", idx) + 1
-    end = html.index("</div>", start)
+    end = html.index("<", start)
     return html[start:end].strip()
 
 
@@ -304,7 +304,7 @@ def test_do_zaplaty_unpaid_remaining_equals_gross() -> None:
     invoice.total_gross = Decimal("1000.00")
     invoice.remaining_amount = Decimal("1000.00")
     html = render_invoice_html(invoice)
-    assert _due_amount_from_html(html) == "1 000,00 PLN"
+    assert _due_amount_from_html(html) == "1 000,00 zł"
 
 
 def test_do_zaplaty_partially_paid_uses_remaining() -> None:
@@ -312,8 +312,8 @@ def test_do_zaplaty_partially_paid_uses_remaining() -> None:
     invoice.total_gross = Decimal("1000.00")
     invoice.remaining_amount = Decimal("400.00")
     html = render_invoice_html(invoice)
-    assert _due_amount_from_html(html) == "400,00 PLN"
-    assert _due_amount_from_html(html) != "1 000,00 PLN"
+    assert _due_amount_from_html(html) == "400,00 zł"
+    assert _due_amount_from_html(html) != "1 000,00 zł"
 
 
 def test_do_zaplaty_paid_remaining_zero() -> None:
@@ -321,7 +321,7 @@ def test_do_zaplaty_paid_remaining_zero() -> None:
     invoice.total_gross = Decimal("1000.00")
     invoice.remaining_amount = Decimal("0.00")
     html = render_invoice_html(invoice)
-    assert _due_amount_from_html(html) == "0,00 PLN"
+    assert _due_amount_from_html(html) == "0,00 zł"
 
 
 def test_do_zaplaty_fallback_when_remaining_none() -> None:
@@ -329,7 +329,7 @@ def test_do_zaplaty_fallback_when_remaining_none() -> None:
     invoice.total_gross = Decimal("1000.00")
     invoice.remaining_amount = None
     html = render_invoice_html(invoice)
-    assert _due_amount_from_html(html) == "1 000,00 PLN"
+    assert _due_amount_from_html(html) == "1 000,00 zł"
 
 
 def test_html_vat_summary_by_rate() -> None:
@@ -362,8 +362,8 @@ def test_html_correction_reason_only_for_correction() -> None:
             correction_reason='Błąd stawki <script>alert(1)</script>',
         )
     )
-    assert 'data-invoice-template="sale-locked"' in kor
-    assert "FAKTURA KORYGUJĄCA" in kor.split('data-visual-text="document_title"')[1].split("</div>")[0]
+    assert 'data-invoice-template="sale-approved-visual"' in kor
+    assert "Faktura korygująca" in kor.split('data-visual-text="document_title"')[1].split("</h1>")[0]
     assert "<script>" not in kor
 
 
@@ -526,8 +526,8 @@ def test_html_sale_elegant_light_ivory_paper() -> None:
     assert "color-scheme: light" in html
     assert "@media print" in html
     assert "print-color-adjust: exact" in html
-    assert 'data-invoice-template="sale-locked"' in html
-    assert 'class="due-amount"' in html
+    assert 'data-invoice-template="sale-approved-visual"' in html
+    assert 'class="amount-due-line"' in html
 
 
 def test_html_layout_axis_shared_between_dates_and_parties() -> None:
@@ -573,7 +573,7 @@ def test_html_many_items_still_has_repeated_thead_css() -> None:
 def test_preview_and_pdf_share_same_template() -> None:
     invoice = _sample_invoice()
     html = render_invoice_html(invoice, seller_bank_account=VALID_BANK)
-    assert 'data-invoice-template="sale-locked"' in html
+    assert 'data-invoice-template="sale-approved-visual"' in html
     assert "@page" in html
     pdf = render_invoice_pdf(invoice, seller_bank_account=VALID_BANK)
     assert pdf.startswith(b"%PDF")
@@ -589,18 +589,18 @@ def test_single_item_invoice_fits_one_pdf_page() -> None:
     assert len(pages) == 1
 
 
-def test_vat_summary_renders_distinguishable_decimal_rates_only() -> None:
-    """InvoiceItemResponse.vat_rate is Decimal — 0% is rendered; zw./np. are not distinguishable."""
+def test_vat_summary_always_has_fixed_rows_including_empty_zw() -> None:
+    """Approved visual always prints 23/5/0/zw. Missing rate stays 0,00."""
     items = [
         _item(name="Zero", quantity="1", unit_price_net="100", vat_rate="0",
               net_total="100.00", vat_total="0.00", gross_total="100.00", sort_order=1),
     ]
     html = render_invoice_html(_sample_invoice(items=items))
     assert ">0%<" in html
-    assert ">zw.<" not in html
-    assert ">zw<" not in html
+    assert 'data-vat-rate="zw."' in html
+    zw = html.split('data-vat-rate="zw."')[1].split("</tr>")[0]
+    assert ">0,00<" in zw
     assert ">np.<" not in html
-    assert ">np<" not in html
 
 
 def test_ksef_qr_renders_only_with_complete_fa3_xml() -> None:
@@ -719,7 +719,7 @@ def test_stained_glass_repo_asset_in_final_sale_render() -> None:
     assert "STAINED_GLASS_ASSET_REQUIRED" not in html
     assert "stained-glass has-asset" in html
     assert 'data-slot="stained_glass"' in html
-    assert 'data-invoice-template="sale-locked"' in html
+    assert 'data-invoice-template="sale-approved-visual"' in html
 
 
 def test_sale_pdf_smoke_with_real_qr() -> None:

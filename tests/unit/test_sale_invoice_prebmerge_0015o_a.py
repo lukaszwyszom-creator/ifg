@@ -58,10 +58,9 @@ def _inv(
 
 def test_normal_title_is_faktura_vat() -> None:
     html = render_invoice_html(_inv(remaining=None, total_gross=Decimal("1050.00")))
-    title = html.split('data-visual-text="document_title"')[1].split("</div>")[0]
-    assert "FAKTURA VAT" in title
-    assert "FAKTURA KORYGUJĄCA" not in title
-    assert 'data-slot="document_title_mask"' in html
+    title = html.split('data-visual-text="document_title"')[1].split("</h1>")[0]
+    assert "Faktura VAT" in title
+    assert "Faktura korygująca" not in title
     assert 'data-slot="document_title"' in html
 
 
@@ -69,11 +68,10 @@ def test_kor_title_is_faktura_korygujaca() -> None:
     html = render_invoice_html(
         _inv(invoice_type="KOR", remaining=None, total_gross=Decimal("1050.00"))
     )
-    title = html.split('data-visual-text="document_title"')[1].split("</div>")[0]
-    assert "FAKTURA KORYGUJĄCA" in title
-    assert "FAKTURA VAT" not in title
+    title = html.split('data-visual-text="document_title"')[1].split("</h1>")[0]
+    assert "Faktura korygująca" in title
+    assert "Faktura VAT" not in title
     assert 'data-slot="document_title"' in html
-    assert 'data-slot="document_title_mask"' in html
 
 
 def test_remaining_explicit_400_not_gross() -> None:
@@ -83,9 +81,9 @@ def test_remaining_explicit_400_not_gross() -> None:
     assert model.remaining_amount == Decimal("400.00")
     assert model.total_gross == Decimal("1050.00")
     html = render_invoice_html(inv)
-    due = html.split('data-visual-text="amount_due"')[1].split("</div>")[0]
-    assert "400,00 PLN" in due
-    assert "1 050,00 PLN" not in due
+    due = html.split('data-visual-text="amount_due"')[1].split("</span>")[0]
+    assert "400,00 zł" in due
+    assert "1 050,00 zł" not in due
 
 
 def test_remaining_fallback_to_total_gross() -> None:
@@ -94,5 +92,5 @@ def test_remaining_fallback_to_total_gross() -> None:
     assert model.remaining_amount is None
     assert model.total_gross == Decimal("1050.00")
     html = render_invoice_html(inv)
-    due = html.split('data-visual-text="amount_due"')[1].split("</div>")[0]
-    assert "1 050,00 PLN" in due
+    due = html.split('data-visual-text="amount_due"')[1].split("</span>")[0]
+    assert "1 050,00 zł" in due

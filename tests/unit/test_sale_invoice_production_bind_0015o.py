@@ -153,10 +153,10 @@ def test_one_item_single_page_bound() -> None:
 def test_remaining_zero_shows_zero() -> None:
     inv = _realistic_invoice(n_items=1, remaining=Decimal("0"))
     html = render_invoice_html(inv)
-    assert "0,00 PLN" in html
-    due = html.split('data-visual-text="amount_due"')[1].split("</div>")[0]
-    assert "0,00 PLN" in due
-    assert "105,00 PLN" not in due
+    assert "0,00 zł" in html
+    due = html.split('data-visual-text="amount_due"')[1].split("</span>")[0]
+    assert "0,00 zł" in due
+    assert "105,00" not in due
 
 
 def _short_items_invoice(n: int, *, remaining: Decimal | None) -> InvoiceResponse:
@@ -300,5 +300,5 @@ def test_preview_pdf_same_locked_template() -> None:
     inv = _realistic_invoice(n_items=1)
     html = render_invoice_html(inv, seller_bank_account="12345678901234567890123456")
     pdf = render_invoice_pdf(inv, seller_bank_account="12345678901234567890123456")
-    assert 'data-invoice-template="sale-locked"' in html
+    assert 'data-invoice-template="sale-approved-visual"' in html
     assert pdf.startswith(b"%PDF")
