@@ -20,6 +20,7 @@ from app.persistence.models.ksef_source_document import KSeFSourceDocumentORM
 from app.persistence.models.ksef_source_fetch_attempt import KSeFSourceFetchAttemptORM
 from app.persistence.repositories.ksef_source_document_repository import (
     KSeFSourceDocumentRepository,
+    empty_coverage,
 )
 from app.services.ksef_source_xml import (
     MAX_XML_BYTES,
@@ -189,12 +190,7 @@ class KSeFSourceArchiveService:
     def coverage(self, context_nip: str) -> dict[str, int]:
         nip = normalize_nip(context_nip)
         if not nip:
-            return {
-                "archived": 0,
-                "missing": 0,
-                "unresolved_failures": 0,
-                "excluded_identity": 0,
-            }
+            return empty_coverage()
         return self.repo.coverage(nip)
 
     def backfill_missing(

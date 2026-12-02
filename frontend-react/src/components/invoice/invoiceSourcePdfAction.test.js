@@ -15,7 +15,9 @@ const jsx = readFileSync(
 test('zakup ma jeden przycisk PDF bez wymuszonego druku', () => {
   assert.match(jsx, /direction === 'purchase' \? \(/);
   assert.match(jsx, /handleOpenPurchasePdf/);
-  assert.match(jsx, /Otwórz PDF faktury źródłowej KSeF/);
+  assert.match(jsx, /Otwórz PDF zakupu/);
+  assert.equal(jsx.includes('Otwórz PDF faktury źródłowej KSeF'), false);
+  assert.match(jsx, /Brak zarchiwizowanego XML KSeF/);
   assert.equal(jsx.includes('win.print('), false);
   assert.match(jsx, /invoicesApi\.getPdf\(invoice\.id\)/);
   const purchaseButton = jsx.slice(

@@ -44,7 +44,8 @@ class Settings(BaseSettings):
     initial_admin_password: str | None = Field(default=None, alias="INITIAL_ADMIN_PASSWORD")
 
     ksef_environment: str = Field(default="test", alias="KSEF_ENVIRONMENT")
-    # legacy: dotychczasowy PDF zakupu. source: wizualizacja MF po zarchiwizowaniu XML.
+    # legacy: dotychczasowy PDF zakupu, także w trakcie samego archiwum.
+    # source: wyłącznie wizualizacja MF; brak XML to 409, nie skrócony PDF.
     ksef_source_visualization: str = Field(
         default="legacy", alias="IFG_KSEF_SOURCE_VISUALIZATION"
     )

@@ -269,8 +269,10 @@ def update_invoice(
     return _invoice_response(invoice, invoice_service, payment_service)
 
 
-def _source_visualization_enabled() -> bool:
-    return (settings.ksef_source_visualization or "legacy").strip().lower() == "source"
+def _visualization_mode() -> str:
+    """source jest ścisły. Każda inna wartość zostawia dotychczasowy PDF."""
+    mode = (settings.ksef_source_visualization or "legacy").strip().lower()
+    return "source" if mode == "source" else "legacy"
 
 
 def _classic_purchase_render_inputs(
@@ -312,7 +314,7 @@ def _purchase_preview(
     settings_service: SettingsService,
     actor: AuthenticatedUser,
 ) -> Response:
-    if not _source_visualization_enabled():
+    if _visualization_mode() != "source":
         schema, bank_account = _classic_purchase_render_inputs(
             session, invoice, invoice_service, settings_service
         )
@@ -336,23 +338,6 @@ def _purchase_preview(
         company_nip=settings.seller_nip,
         environment=settings.ksef_environment,
     )
-    if visualized.status == "legacy":
-        schema, bank_account = _classic_purchase_render_inputs(
-            session, invoice, invoice_service, settings_service
-        )
-        html = render_invoice_html(
-            schema,
-            seller_bank_account=bank_account,
-            ksef_xml_bytes=_ksef_xml_bytes_for_invoice(session, invoice.id),
-            ksef_environment=settings.ksef_environment,
-        )
-        return HTMLResponse(
-            content=html,
-            headers={
-                "Cache-Control": "private, no-store",
-                "X-IFG-KSeF-Visualization": "legacy-pending-archive",
-            },
-        )
     if visualized.status != "ready":
         return _unavailable_visualization(visualized.reason)
     return HTMLResponse(
@@ -378,7 +363,7 @@ def _purchase_pdf(
     schema, bank_account = _classic_purchase_render_inputs(
         session, invoice, invoice_service, settings_service
     )
-    if not _source_visualization_enabled():
+    if _visualization_mode() != "source":
         pdf_bytes = render_invoice_pdf(
             schema,
             seller_bank_account=bank_account,
@@ -394,15 +379,6 @@ def _purchase_pdf(
         company_nip=settings.seller_nip,
         environment=settings.ksef_environment,
     )
-    if visualized.status == "legacy":
-        pdf_bytes = render_invoice_pdf(
-            schema,
-            seller_bank_account=bank_account,
-            ksef_xml_bytes=_ksef_xml_bytes_for_invoice(session, invoice.id),
-            ksef_environment=settings.ksef_environment,
-        )
-        filename = f"faktura-{schema.number_local or schema.id}.pdf"
-        return _inline_pdf(pdf_bytes, filename, "legacy-pending-archive")
     if visualized.status != "ready":
         return _unavailable_visualization(visualized.reason)
     return _inline_pdf(visualized.pdf, visualized.filename, "official")

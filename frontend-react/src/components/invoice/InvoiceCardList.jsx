@@ -414,19 +414,34 @@ export default function InvoiceCardList({
     return `ksef-${cleaned || 'faktura'}.pdf`;
   };
 
-  const pdfFailureLabel = (invoice, err) => {
-    const name = invoice.ksef_reference_number || invoice.number_local || invoice.id;
-    let reason = '';
+  const purchasePdfMessage = (err) => {
     const data = err?.response?.data;
+    let reason = '';
     if (data instanceof ArrayBuffer) {
       try {
-        const parsed = JSON.parse(new TextDecoder().decode(data));
-        reason = parsed.reason ? ` (${parsed.reason})` : '';
+        reason = JSON.parse(new TextDecoder().decode(data)).reason || '';
       } catch {
         reason = '';
       }
+    } else if (data && typeof data === 'object') {
+      reason = data.reason || '';
     }
-    return `${name}${reason}`;
+    const messages = {
+      missing_xml: 'Brak zarchiwizowanego XML KSeF. Nie pokazuję skróconego PDF zamiast faktury źródłowej.',
+      qr_missing: 'Wizualizacja KSeF nie zawiera kodu QR weryfikacji.',
+      hash_mismatch: 'Archiwum XML nie zgadza się z zapisanym skrótem.',
+      identity_mismatch: 'Numer KSeF archiwum nie zgadza się z fakturą.',
+      parse: 'Zarchiwizowany XML KSeF jest niepoprawny i nie zostanie pokazany jako faktura.',
+      partial: 'Wizualizacja pominęła pola źródłowe i nie została zapisana.',
+      renderer: 'Generator wizualizacji KSeF nie zwrócił dokumentu.',
+      renderer_missing: 'Lokalny generator wizualizacji KSeF nie jest zainstalowany.',
+    };
+    return messages[reason] || 'Nie udało się otworzyć PDF faktury.';
+  };
+
+  const pdfFailureLabel = (invoice, err) => {
+    const name = invoice.ksef_reference_number || invoice.number_local || invoice.id;
+    return `${name}: ${purchasePdfMessage(err)}`;
   };
 
   const handleBulkSave = async () => {
@@ -506,7 +521,11 @@ export default function InvoiceCardList({
           }
         } catch (err) {
           console.error('Błąd otwierania PDF:', err);
-          if (win) win.close();
+          if (win) {
+            win.document.open();
+            win.document.write(`<p>${purchasePdfMessage(err).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>`);
+            win.document.close();
+          }
         }
       }),
     );
@@ -578,8 +597,9 @@ export default function InvoiceCardList({
     } catch (err) {
       console.error('Błąd otwierania PDF:', err);
       if (previewWindow) {
+        const message = purchasePdfMessage(err).replace(/&/g, '&amp;').replace(/</g, '&lt;');
         previewWindow.document.open();
-        previewWindow.document.write('<p>Nie udało się otworzyć PDF faktury.</p>');
+        previewWindow.document.write(`<p>${message}</p>`);
         previewWindow.document.close();
       }
     } finally {
@@ -823,7 +843,7 @@ export default function InvoiceCardList({
                         className={`btn btn-sm ${styles.pdfButton}`}
                         onClick={(e) => handleOpenPurchasePdf(e, invoice)}
                         disabled={pdfLoadingId === invoice.id}
-                        title="Otwórz PDF faktury źródłowej KSeF"
+                        title="Otwórz PDF zakupu"
                       >
                         {pdfLoadingId === invoice.id ? (
                           <span className="spinner" style={{ width: 12, height: 12 }} />

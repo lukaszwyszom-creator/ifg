@@ -6,6 +6,7 @@ import importlib.util
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -36,11 +37,20 @@ from app.services.ksef_official_pdf import KSeFOfficialPdfError, render_official
 from app.services.ksef_qr import sha256_digest_base64url
 from app.services.ksef_source_archive import KSeFSourceArchiveService
 from app.services.ksef_source_pdf import (
+    PurchaseVisualization,
+    _gap_label,
+    _supplement_pdf,
     cache_key,
     compact_text,
+    reconcile_archived_pdfs,
     render_purchase_source_pdf,
+    supplemental_gaps,
 )
-from app.services.ksef_source_xml import MAX_XML_BYTES, parse_source_xml, schema_version
+from app.services.ksef_source_xml import (
+    MAX_XML_BYTES,
+    parse_source_xml,
+    schema_version,
+)
 from app.services.pdf_service import render_invoice_html
 
 NIP = "1130000000"
@@ -487,13 +497,15 @@ def test_renderer_error_is_not_a_successful_pdf(db: Session, tmp_path) -> None:
     assert "NIE-POKAZUJ" not in result.html
 
 
-def test_missing_xml_stays_on_legacy_gate(db: Session) -> None:
+def test_missing_xml_is_not_a_reduced_pdf(db: Session) -> None:
     row = _purchase(db, number=KSEF)
     result = render_purchase_source_pdf(
         db, _domain(row), actor=ACTOR, company_nip=NIP, environment="prod"
     )
-    assert result.status == "legacy"
+    assert result.status == "unavailable"
     assert result.reason == "missing_xml"
+    assert result.pdf == b""
+    assert "Brak zarchiwizowanego" in result.html
 
 
 def test_nip_and_hash_mismatch_hide_source(db: Session) -> None:
@@ -660,7 +672,12 @@ def test_backfill_filters_context_before_limit_and_skips_failed_oldest(
     db.refresh(later)
     assert later.totals_json["total_gross"] == "184.50"
     assert later.payment_status == "unpaid"
-    assert service.coverage(NIP)["unresolved_failures"] == 1
+    report = service.coverage(NIP)
+    assert report["unresolved_failures"] == 1
+    assert report["ready"] == 1
+    assert report["missing"] == 1
+    assert report["archived_rows"] == 1
+    assert report["ready"] != report["eligible"]
 
 
 def test_backfill_stops_on_rate_limit(db: Session) -> None:
@@ -676,6 +693,151 @@ def test_backfill_stops_on_rate_limit(db: Session) -> None:
     assert result["retry_after_seconds"] == 30
     assert result["stored"] == 0
     assert result["unresolved_failures"] == 0
+
+
+def test_broken_xml_and_missing_qr_are_not_ready(db: Session) -> None:
+    broken = _purchase(db, number=KSEF)
+    KSeFSourceArchiveService(db).archive(
+        context_nip=NIP,
+        ksef_number=KSEF,
+        xml_bytes=b"<Faktura",
+        source="import",
+        invoice_id=broken.id,
+    )
+    parsed = render_purchase_source_pdf(
+        db, _domain(broken), actor=ACTOR, company_nip=NIP, environment="prod"
+    )
+    assert parsed.reason == "parse"
+    assert parsed.pdf == b""
+
+    empty = _purchase(db, number=CORRECTED)
+    KSeFSourceArchiveService(db).archive(
+        context_nip=NIP,
+        ksef_number=CORRECTED,
+        xml_bytes=b"<Faktura></Faktura>",
+        source="import",
+        invoice_id=empty.id,
+    )
+    no_qr = render_purchase_source_pdf(
+        db, _domain(empty), actor=ACTOR, company_nip=NIP, environment="prod"
+    )
+    assert no_qr.reason == "qr_missing"
+    assert no_qr.pdf == b""
+
+
+def test_repeated_supplement_keeps_path_and_occurrence() -> None:
+    gaps = supplemental_gaps("", parse_source_xml(_fa("FA (3)")))
+    repeated = [item for item in gaps if item[1] == "WSPOLNY-OPIS-SYN"]
+    assert len(repeated) == 2
+    assert repeated[0][2] == 1
+    assert repeated[1][2] == 2
+    assert repeated[0][0] == repeated[1][0]
+    assert "#1" in _gap_label(repeated[0][0], repeated[0][2])
+    assert "#2" in _gap_label(repeated[1][0], repeated[1][2])
+    supplement = _supplement_pdf(KSEF, repeated)
+    assert supplement is not None
+    text = "\n".join(
+        page.extract_text() or "" for page in PdfReader(BytesIO(supplement)).pages
+    )
+    assert "WSPOLNY-OPIS-SYN" in text
+    assert "#1" in text and "#2" in text
+    assert "DodatkowyOpis" in text
+
+
+def test_coverage_rejects_unlinked_invalid_and_ambiguous(db: Session) -> None:
+    linked = _purchase(db, number=KSEF)
+    unlinked = _purchase(db, number=CORRECTED)
+    first = _purchase(db, number=ADVANCE)
+    second = _purchase(
+        db,
+        number=ADVANCE,
+        created_at=datetime(2026, 2, 2, tzinfo=UTC),
+    )
+    invalid = _purchase(db, number="5250000000-20260315-ABCDEF-123456-07")
+    service = KSeFSourceArchiveService(db)
+    assert (
+        service.archive(
+            context_nip=NIP,
+            ksef_number=KSEF,
+            xml_bytes=_fa("FA (3)"),
+            source="import",
+            invoice_id=linked.id,
+        )
+        == "stored"
+    )
+    assert (
+        service.archive(
+            context_nip=NIP,
+            ksef_number=CORRECTED,
+            xml_bytes=_fa("FA (3)"),
+            source="import",
+            invoice_id=uuid.uuid4(),
+        )
+        == "unlinked"
+    )
+    assert (
+        service.archive(
+            context_nip=NIP,
+            ksef_number=ADVANCE,
+            xml_bytes=_fa("FA (3)"),
+            source="import",
+        )
+        == "stored"
+    )
+    assert (
+        service.archive(
+            context_nip=NIP,
+            ksef_number=invalid.ksef_reference_number,
+            xml_bytes=b"<Faktura",
+            source="import",
+            invoice_id=invalid.id,
+        )
+        == "stored"
+    )
+    report = service.coverage(NIP)
+    assert report["ready"] == 1
+    assert report["unlinked"] == 1
+    assert report["ambiguous"] == 2
+    assert report["invalid"] == 1
+    assert report["orphan"] == 2
+    assert report["archived_rows"] == 4
+    assert report["eligible"] == 5
+    assert first.id != second.id
+    assert unlinked.id != linked.id
+
+
+def test_render_reconciliation_does_not_treat_partial_limit_as_ready(
+    db: Session, monkeypatch
+) -> None:
+    first = _purchase(db, number=KSEF)
+    second = _purchase(db, number=CORRECTED)
+    service = KSeFSourceArchiveService(db)
+    for row in (first, second):
+        service.archive(
+            context_nip=NIP,
+            ksef_number=row.ksef_reference_number,
+            xml_bytes=_fa("FA (3)"),
+            source="import",
+            invoice_id=row.id,
+        )
+    monkeypatch.setattr(
+        "app.services.ksef_source_pdf.render_purchase_source_pdf",
+        lambda *args, **kwargs: PurchaseVisualization(
+            status="ready", pdf=b"%PDF-1.4", filename="ksef.pdf"
+        ),
+    )
+    report = reconcile_archived_pdfs(
+        db,
+        actor=ACTOR,
+        company_nip=NIP,
+        environment="prod",
+        limit=1,
+        cache_dir=None,
+    )
+    assert report["ready"] == 2
+    assert report["render_checked"] == 1
+    assert report["render_pending"] == 1
+    assert report["render_failed"] == 0
 
 
 def test_sale_classic_template_remains_available() -> None:
@@ -772,5 +934,58 @@ def test_pdf_endpoint_checks_actor_not_only_company_nip(
         forbidden = client.get(f"/api/v1/invoices/{row.id}/pdf")
         assert forbidden.status_code == 403
         assert b"SYN-LONG-TEXT" not in forbidden.content
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_source_mode_missing_xml_is_409_and_legacy_stays_classic(
+    db: Session, monkeypatch
+) -> None:
+    row = _purchase(db, number=KSEF)
+    domain = _domain(row)
+    monkeypatch.setattr(settings, "seller_nip", NIP)
+    monkeypatch.setattr(settings, "ksef_environment", "prod")
+    monkeypatch.setattr(settings, "ksef_source_visualization", "source")
+
+    class _Invoices:
+        def get_invoice(self, _invoice_id):
+            return domain
+
+        def compute_remaining_amounts(self, _invoices):
+            return {}
+
+    class _Settings:
+        def get_settings(self):
+            return {}
+
+    def _session():
+        yield db
+
+    def classic_must_not_run(*_args, **_kwargs):
+        raise AssertionError("source mode served the reduced purchase PDF")
+
+    app.dependency_overrides[get_db_session] = _session
+    app.dependency_overrides[get_invoice_service] = lambda: _Invoices()
+    app.dependency_overrides[get_settings_service] = lambda: _Settings()
+    app.dependency_overrides[get_current_user] = lambda: ACTOR
+    monkeypatch.setattr(
+        "app.api.routers.invoices.render_invoice_pdf", classic_must_not_run
+    )
+    try:
+        client = TestClient(app)
+        missing = client.get(f"/api/v1/invoices/{row.id}/pdf")
+        assert missing.status_code == 409
+        assert missing.json()["reason"] == "missing_xml"
+        assert not missing.content.startswith(b"%PDF")
+
+        monkeypatch.setattr(settings, "ksef_source_visualization", "legacy")
+        monkeypatch.setattr(
+            "app.api.routers.invoices.render_invoice_pdf",
+            lambda *args, **kwargs: b"%PDF-legacy",
+        )
+        classic = client.get(f"/api/v1/invoices/{row.id}/pdf")
+        assert classic.status_code == 200
+        assert classic.content == b"%PDF-legacy"
+        assert classic.headers["x-ifg-ksef-visualization"] == "legacy"
     finally:
         app.dependency_overrides.clear()

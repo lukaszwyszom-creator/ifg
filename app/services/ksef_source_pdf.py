@@ -1,8 +1,10 @@
 """Czytelna wizualizacja faktury zakupowej z oficjalnego generatora MF.
 
 PDF pochodzi z przypiętego CIRFMF/ksef-pdf-generator 1.1.48. To nie jest
-wydruk drzewa XML. Brak archiwum zostawia dotychczasowy szablon zakupu
-(bramka wdrożenia). Błąd renderera nie wraca do skróconego szablonu.
+wydruk drzewa XML. Brak archiwum w tym module nie jest zgodą na skrócony
+szablon: zwraca missing_xml. Dotychczasowy PDF zostaje wyłącznie przy fladze
+legacy, poza tym modułem. Błąd renderera, parsera albo kodu QR nie jest
+zapisywany jako gotowa wizualizacja.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from sqlalchemy.orm import Session
 
 from app.core.security import AuthenticatedUser
 from app.domain.models.invoice import Invoice
+from app.persistence.mappers.invoice_mapper import InvoiceMapper
+from app.persistence.models.invoice import InvoiceORM
 from app.persistence.models.ksef_source_document import KSeFSourceDocumentORM
 from app.persistence.repositories.ksef_source_document_repository import (
     KSeFSourceDocumentRepository,
@@ -113,6 +117,7 @@ def cache_key(
             OFFICIAL_GENERATOR_COMMIT,
             environment,
             ksef_number,
+            "strict-final-pdf-text",
         )
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
@@ -122,22 +127,27 @@ def compact_text(value: str) -> str:
     return re.sub(r"\s+", "", value or "")
 
 
-def missing_readable_values(text: str, xml_bytes: bytes) -> list[tuple[str, str]]:
-    """Wartości XML, których zwinięty tekst PDF nie zawiera tyle razy, ile źródło."""
-    try:
-        root = parse_source_xml(xml_bytes)
-    except KSeFSourceXmlError:
-        return []
+_DISTINCTIVE_LETTER = re.compile(r"[A-Za-zĄąĆćĘęŁłŃńÓóŚśŹźŻż]")
+
+
+def supplemental_gaps(text: str, root) -> list[tuple[str, str, int]]:
+    """Wyraźne teksty, których nie widać w podanym tekście PDF.
+
+    Krótkie liczby i daty nie wchodzą do tej listy. Wystąpienie „1” wewnątrz
+    „100” albo daty wewnątrz numeru KSeF nie jest dowodem pola. Funkcja nie
+    stwierdza, że wizualizacja MF pokrywa każdy element XSD. Pokrycie pól
+    reprezentatywnych sprawdzają testy schematu, nie ta heurystyka.
+    """
     folded = compact_text(text)
     seen: dict[str, int] = {}
-    missing: list[tuple[str, str]] = []
+    missing: list[tuple[str, str, int]] = []
     for path, value in iter_filled_values(root):
         needle = compact_text(value)
-        if not needle:
+        if len(needle) < 12 or _DISTINCTIVE_LETTER.search(value) is None:
             continue
         seen[needle] = seen.get(needle, 0) + 1
         if folded.count(needle) < seen[needle]:
-            missing.append((path, value))
+            missing.append((path, value, seen[needle]))
     return missing
 
 
@@ -157,10 +167,6 @@ def render_purchase_source_pdf(
     )
     loaded = _load_authorized(session, invoice, actor, company_nip)
     if isinstance(loaded, str):
-        if loaded == "missing_xml":
-            return PurchaseVisualization(
-                status="legacy", pdf=b"", filename=filename, reason=loaded
-            )
         return PurchaseVisualization(
             status="unavailable",
             pdf=b"",
@@ -172,6 +178,28 @@ def render_purchase_source_pdf(
         )
     row, nip = loaded
     xml_bytes = bytes(row.xml_content)
+    try:
+        root = parse_source_xml(xml_bytes)
+    except KSeFSourceXmlError as exc:
+        reason = exc.args[0] if exc.args else "parse"
+        if reason not in {"parse", "doctype", "empty", "too_large"}:
+            reason = "parse"
+        return PurchaseVisualization(
+            status="unavailable",
+            pdf=b"",
+            filename=filename,
+            reason=reason,
+            html=_unavailable_html(row.ksef_number, reason),
+        )
+    qr_url = _qr_url(root, xml_bytes, environment)
+    if not qr_url:
+        return PurchaseVisualization(
+            status="unavailable",
+            pdf=b"",
+            filename=filename,
+            reason="qr_missing",
+            html=_unavailable_html(row.ksef_number, "qr_missing"),
+        )
     key = cache_key(
         xml_sha256=row.xml_sha256,
         environment=environment or "",
@@ -183,10 +211,9 @@ def render_purchase_source_pdf(
     if cached is not None:
         return PurchaseVisualization(status="ready", pdf=cached, filename=filename)
 
-    qr_url = _qr_url(xml_bytes, environment)
     renderer = official_renderer or render_official_pdf
     try:
-        pdf, text = renderer(
+        pdf, _renderer_text = renderer(
             xml_bytes,
             ksef_number=row.ksef_number,
             qr_url=qr_url,
@@ -217,37 +244,123 @@ def render_purchase_source_pdf(
             html=_unavailable_html(row.ksef_number, "renderer"),
         )
 
-    gaps = missing_readable_values(text, xml_bytes)
+    official_text = _pdf_text(pdf)
+    if official_text is None:
+        return _partial(row.ksef_number, filename)
+    gaps = supplemental_gaps(official_text, root)
     if gaps:
         supplement = _supplement_pdf(row.ksef_number, gaps)
         if supplement is None:
-            return PurchaseVisualization(
-                status="unavailable",
-                pdf=b"",
-                filename=filename,
-                reason="partial",
-                html=_unavailable_html(row.ksef_number, "partial"),
-            )
+            return _partial(row.ksef_number, filename)
         merged = _merge_pdfs(pdf, supplement)
         if merged is None:
-            return PurchaseVisualization(
-                status="unavailable",
-                pdf=b"",
-                filename=filename,
-                reason="partial",
-                html=_unavailable_html(row.ksef_number, "partial"),
-            )
+            return _partial(row.ksef_number, filename)
         pdf = merged
-    if qr_url and compact_text(qr_url) not in compact_text(text):
+    verified = _verify_final_pdf(pdf, qr_url, row.ksef_number, gaps)
+    if verified != "ready":
         return PurchaseVisualization(
             status="unavailable",
             pdf=b"",
             filename=filename,
-            reason="qr_missing",
-            html=_unavailable_html(row.ksef_number, "qr_missing"),
+            reason=verified,
+            html=_unavailable_html(row.ksef_number, verified),
         )
     _write_cache(directory, key, pdf)
     return PurchaseVisualization(status="ready", pdf=pdf, filename=filename)
+
+
+def reconcile_archived_pdfs(
+    session: Session,
+    *,
+    actor: AuthenticatedUser,
+    company_nip: str,
+    environment: str,
+    limit: int,
+    cache_dir: Path | None = None,
+) -> dict[str, int]:
+    """Renderuje już zarchiwizowane, powiązane XML-e. Nie pobiera z KSeF."""
+    repo = KSeFSourceDocumentRepository(session)
+    report = repo.coverage(company_nip)
+    checked = 0
+    failed = 0
+    bounded = max(0, int(limit))
+    for invoice_id in repo.ready_invoice_ids(company_nip):
+        if checked >= bounded:
+            break
+        orm = session.get(InvoiceORM, invoice_id)
+        checked += 1
+        if orm is None:
+            failed += 1
+            continue
+        try:
+            invoice = InvoiceMapper.to_domain(orm)
+        except Exception:
+            failed += 1
+            continue
+        visualized = render_purchase_source_pdf(
+            session,
+            invoice,
+            actor=actor,
+            company_nip=company_nip,
+            environment=environment,
+            cache_dir=cache_dir,
+        )
+        if visualized.status != "ready" or not visualized.pdf.startswith(b"%PDF-"):
+            failed += 1
+    report["render_checked"] = checked
+    report["render_failed"] = failed
+    report["render_pending"] = max(0, report["ready"] - checked)
+    return report
+
+
+def _partial(ksef_number: str, filename: str) -> PurchaseVisualization:
+    return PurchaseVisualization(
+        status="unavailable",
+        pdf=b"",
+        filename=filename,
+        reason="partial",
+        html=_unavailable_html(ksef_number, "partial"),
+    )
+
+
+def _verify_final_pdf(
+    pdf: bytes,
+    qr_url: str,
+    ksef_number: str,
+    gaps: list[tuple[str, str, int]],
+) -> str:
+    """Sprawdza bajty po ewentualnym dołączeniu suplementu, nie tekst sprzed scalenia."""
+    text = _pdf_text(pdf)
+    if text is None:
+        return "partial"
+    folded = compact_text(text)
+    seen: dict[str, int] = {}
+    for _path, value, _occurrence in gaps:
+        needle = compact_text(value)
+        seen[needle] = seen.get(needle, 0) + 1
+        if folded.count(needle) < seen[needle]:
+            return "partial"
+    if b"/Image" not in pdf:
+        return "qr_missing"
+    if compact_text(qr_url) not in folded:
+        return "qr_missing"
+    if compact_text(ksef_number) not in folded:
+        return "qr_missing"
+    return "ready"
+
+
+def _pdf_text(pdf: bytes) -> str | None:
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(BytesIO(pdf))
+        parts = [page.extract_text() or "" for page in reader.pages]
+    except Exception:
+        return None
+    text = "\n".join(parts)
+    if not text.strip():
+        return None
+    return text
 
 
 def _load_authorized(
@@ -286,18 +399,14 @@ def _load_authorized(
     return row, nip
 
 
-def _qr_url(xml_bytes: bytes, environment: str) -> str | None:
-    try:
-        root = parse_source_xml(xml_bytes)
-    except KSeFSourceXmlError:
-        return None
+def _qr_url(root, xml_bytes: bytes, environment: str) -> str | None:
     payload = build_invoice_verification_url(
         seller_nip=seller_nip(root),
         issue_date=issue_date(root),
         xml_bytes=xml_bytes,
         environment=environment,
     )
-    if payload is None:
+    if payload is None or not getattr(payload, "url", None):
         return None
     return payload.url
 
@@ -330,13 +439,22 @@ def _unavailable_html(ksef_number: str | None, reason: str) -> str:
     )
 
 
-def _supplement_pdf(ksef_number: str, gaps: list[tuple[str, str]]) -> bytes | None:
+def _gap_label(path: str, occurrence: int) -> str:
+    leaf = path.rsplit("/", 1)[-1].split("@", 1)[-1]
+    label = _FIELD_LABELS.get(leaf, leaf)
+    return f"{label} · {path} · #{occurrence}"
+
+
+def _supplement_pdf(ksef_number: str, gaps: list[tuple[str, str, int]]) -> bytes | None:
     rows = []
-    for path, value in gaps:
-        name = path.rsplit("/", 1)[-1]
-        name = name.split("@", 1)[-1]
-        label = _FIELD_LABELS.get(name, name)
-        rows.append("<tr><th>" + _esc(label) + "</th><td>" + _esc(value) + "</td></tr>")
+    for path, value, occurrence in gaps:
+        rows.append(
+            "<tr><th>"
+            + _esc(_gap_label(path, occurrence))
+            + "</th><td>"
+            + _esc(value)
+            + "</td></tr>"
+        )
     html = f"""<!DOCTYPE html>
 <html lang="pl"><head><meta charset="utf-8"/>
 <style>
@@ -345,10 +463,10 @@ def _supplement_pdf(ksef_number: str, gaps: list[tuple[str, str]]) -> bytes | No
   h1 {{ font-size: 16px; }}
   table {{ width: 100%; border-collapse: collapse; }}
   th, td {{ border-bottom: 1px solid #ddd; text-align: left; vertical-align: top; padding: 4px; }}
-  th {{ width: 34%; font-weight: 600; }}
+  th {{ width: 42%; font-weight: 600; }}
 </style></head><body>
 <h1>Pola źródłowe nieujęte w wizualizacji MF</h1>
-<p>Numer KSeF: {_esc(ksef_number)}. Poniżej są tylko wartości, których nie ma w wizualizacji. Pozostała treść faktury jest na poprzednich stronach.</p>
+<p>Numer KSeF: {_esc(ksef_number)}. Poniżej są tylko wyraźne teksty, których nie ma w tekście wizualizacji. Ścieżka i numer wystąpienia rozróżniają powtórzone pola. Krótkie liczby i daty nie są tu dopisywane. Ta strona nie stwierdza, że każdy element XML jest objęty wizualizacją.</p>
 <table>{"".join(rows)}</table>
 </body></html>"""
     try:
