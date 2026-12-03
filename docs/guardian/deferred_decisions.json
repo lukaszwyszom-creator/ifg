@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "next_id": 25,
+  "next_id": 26,
   "items": [
     {
       "id": "GDD-0001",
@@ -359,6 +359,20 @@
       "created_at": "2026-12-02",
       "closed_at": null,
       "lamus_status": "Odroczone (LAMUS)"
+    },
+    {
+      "id": "GDD-0025",
+      "project": "IFG",
+      "module": "VAT / model danych",
+      "type": "Architecture",
+      "priority": "High",
+      "status": "OPEN",
+      "defer_reason": "Numeric vat_rate nie rozroznia 0% od zw. i np.; hotfix wizualizacji nie moze zgadywac literaalow bez pola w modelu.",
+      "description": "Potrzeba jednoznacznego rozrozniania stawek VAT 0%, zw. i np. w modelu IFG. Zakres przyszlego GDD: model domenowy, baza, formularz, import, eksport KSeF i wizualizacja. Bez implementacji w GWO-IFG-SALES-VAT-VISUAL-HOTFIX-0001.",
+      "review_when": "Przed pierwsza faktura sprzedazy wymagajaca zw/np lub przy GWO modelu stawek VAT FA(3).",
+      "source": "GWO-IFG-SALES-APPROVED-VISUAL-PR12-REVIEW-0001 / Issue #14",
+      "created_at": "2026-12-03",
+      "closed_at": null
     }
   ]
 }

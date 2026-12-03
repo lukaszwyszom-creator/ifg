@@ -164,6 +164,105 @@ def test_vat_amounts_are_right_aligned_and_polish() -> None:
     assert empty.count("0,00") == 3
 
 
+def test_vat_key_never_maps_positive_rate_to_zw() -> None:
+    from app.services.sale_invoice_approved_visual import _vat_key
+
+    assert _vat_key(Decimal("23")) == "23%"
+    assert _vat_key(Decimal("5")) == "5%"
+    assert _vat_key(Decimal("8")) == "8%"
+    assert _vat_key(Decimal("0")) == "0%"
+    assert _vat_key(Decimal("7")) == "7%"
+    assert _vat_key(None) == "zw."
+    assert _vat_key(Decimal("8")) != "zw."
+
+
+def test_vat_summary_keeps_fixed_rows_and_conditional_8() -> None:
+    invoice = _invoice(
+        [
+            _item(
+                name="Pozycja 8%",
+                vat_rate="8",
+                net="100.00",
+                vat="8.00",
+                gross="108.00",
+                sort_order=1,
+            ),
+            _item(
+                name="Pozycja 5%",
+                vat_rate="5",
+                net="200.00",
+                vat="10.00",
+                gross="210.00",
+                sort_order=2,
+            ),
+            _item(
+                name="Pozycja 0%",
+                vat_rate="0",
+                net="50.00",
+                vat="0.00",
+                gross="50.00",
+                sort_order=3,
+            ),
+        ]
+    )
+    html = render_invoice_html(invoice, seller_bank_account=BANK)
+    for label in ("23%", "8%", "5%", "0%", "zw."):
+        assert f'data-vat-rate="{label}"' in html
+    eight = html.split('data-vat-rate="8%"')[1].split("</tr>")[0]
+    assert "100,00" in eight
+    assert "8,00" in eight
+    assert "108,00" in eight
+    zw = html.split('data-vat-rate="zw."')[1].split("</tr>")[0]
+    assert zw.count("0,00") == 3
+    # 8% must not leak into zw.
+    assert "108,00" not in zw
+
+
+def test_vat_summary_sums_match_items_for_multi_rate() -> None:
+    from app.services.sale_invoice_approved_visual import _fixed_vat_rows
+
+    items = [
+        _item(name="a", vat_rate="23", net="16.26", vat="3.74", gross="20.00", sort_order=1),
+        _item(name="b", vat_rate="5", net="114.29", vat="5.71", gross="120.00", sort_order=2),
+        _item(name="c", vat_rate="8", net="100.00", vat="8.00", gross="108.00", sort_order=3),
+    ]
+    rows = _fixed_vat_rows(items)
+    labels = [row.label for row in rows]
+    assert labels == ["23%", "8%", "5%", "0%", "zw."]
+
+    def _pl(value: str) -> Decimal:
+        return Decimal(value.replace("\xa0", "").replace(" ", "").replace(",", "."))
+
+    bucket_net = sum((_pl(row.net) for row in rows), Decimal("0"))
+    bucket_vat = sum((_pl(row.vat) for row in rows), Decimal("0"))
+    bucket_gross = sum((_pl(row.gross) for row in rows), Decimal("0"))
+    assert bucket_net == sum((i.net_total for i in items), Decimal("0"))
+    assert bucket_vat == sum((i.vat_total for i in items), Decimal("0"))
+    assert bucket_gross == sum((i.gross_total for i in items), Decimal("0"))
+
+
+def test_multipage_with_conditional_vat_row_keeps_closing_once() -> None:
+    items = [
+        _item(
+            name=f"Pozycja {i} " + ("opis towaru " * 6),
+            vat_rate="8" if i % 3 == 0 else ("23" if i % 2 else "5"),
+            net="10.00",
+            vat="0.80" if i % 3 == 0 else ("2.30" if i % 2 else "0.50"),
+            gross="10.80" if i % 3 == 0 else ("12.30" if i % 2 else "10.50"),
+            sort_order=i,
+        )
+        for i in range(1, 41)
+    ]
+    html = render_invoice_html(_invoice(items), seller_bank_account=BANK)
+    assert html.count('data-page="') >= 2
+    assert html.count('data-slot="vat_summary"') == 1
+    assert 'data-vat-rate="8%"' in html
+    assert 'data-vat-rate="zw."' in html
+    last = html.split('data-page-kind="')[-1]
+    assert "last" in last.split('"', 1)[0]
+    assert "PODSUMOWANIE" in last
+
+
 def test_amount_due_is_single_bold_line() -> None:
     invoice = _one()
     invoice.remaining_amount = Decimal("5289.00")
