@@ -49,12 +49,15 @@ _THEAD = 12.0
 _FOOTER = 118.0
 _NAME_CHARS = 34
 
-_VAT_KEYS: tuple[tuple[str, Decimal | None], ...] = (
-    ("23%", Decimal("23")),
-    ("5%", Decimal("5")),
-    ("0%", Decimal("0")),
-    ("zw.", None),
-)
+# Always-visible summary rows (approved sheet). Extra numeric rates are appended
+# conditionally and never collapsed into "zw.".
+_FIXED_VAT_LABELS: tuple[str, ...] = ("23%", "5%", "0%", "zw.")
+_CORE_NUMERIC_VAT: dict[Decimal, str] = {
+    Decimal("23"): "23%",
+    Decimal("5"): "5%",
+    Decimal("0"): "0%",
+}
+_VAT_ROW_MM = 4.5
 
 _TITLES = {
     "VAT": "Faktura VAT",
@@ -165,30 +168,71 @@ def _party(snapshot: dict | None) -> PartyLayout:
     )
 
 
-def _vat_key(rate: Decimal) -> str:
-    integral = rate == rate.to_integral_value()
-    if integral and rate == Decimal("23"):
-        return "23%"
-    if integral and rate == Decimal("5"):
-        return "5%"
+def _numeric_vat_label(rate: Decimal) -> str:
+    if rate == rate.to_integral_value():
+        return f"{int(rate)}%"
+    return f"{rate.normalize()}%"
+
+
+def _vat_key(rate: Decimal | None) -> str:
+    """Map a numeric VAT rate to a summary-row label.
+
+    Positive numeric rates keep their own label and are never classified as ``zw.``.
+    ``zw.`` is reserved for non-numeric / unknown labels only — the data model
+    cannot yet distinguish ``zw.`` from ``np.`` (see GDD-0025).
+    """
+    if rate is None:
+        return "zw."
     if rate == Decimal("0"):
         return "0%"
-    return "zw."
+    if rate < 0:
+        return "zw."
+    integral = rate.to_integral_value() if rate == rate.to_integral_value() else None
+    if integral is not None:
+        core = _CORE_NUMERIC_VAT.get(Decimal(integral))
+        if core is not None:
+            return core
+    for core_rate, label in _CORE_NUMERIC_VAT.items():
+        if core_rate != 0 and rate == core_rate:
+            return label
+    return _numeric_vat_label(rate)
+
+
+def _vat_row_order(labels: set[str]) -> list[str]:
+    """Fixed 23/5/0/zw rows plus conditional extras sorted into FA-like order."""
+    extras: list[tuple[Decimal, str]] = []
+    for label in labels:
+        if label in _FIXED_VAT_LABELS:
+            continue
+        if not label.endswith("%"):
+            continue
+        try:
+            extras.append((Decimal(label.rstrip("%")), label))
+        except Exception:
+            continue
+    extras.sort(key=lambda item: item[0], reverse=True)
+    high = [label for rate, label in extras if rate > 5]
+    mid = [label for rate, label in extras if 0 < rate < 5]
+    return ["23%", *high, "5%", *mid, "0%", "zw."]
 
 
 def _fixed_vat_rows(items: list[InvoiceItemResponse]) -> list[VatLayoutRow]:
     buckets: dict[str, list[Decimal]] = {
-        label: [Decimal("0.00"), Decimal("0.00"), Decimal("0.00")] for label, _ in _VAT_KEYS
+        label: [Decimal("0.00"), Decimal("0.00"), Decimal("0.00")]
+        for label in _FIXED_VAT_LABELS
     }
     for label, net, vat, gross in _vat_summary_rows(items):
         rate = Decimal(label.rstrip("%")) if label.endswith("%") else None
-        key = _vat_key(rate) if rate is not None else "zw."
-        buckets[key][0] += net
-        buckets[key][1] += vat
-        buckets[key][2] += gross
+        key = _vat_key(rate)
+        slot = buckets.setdefault(key, [Decimal("0.00"), Decimal("0.00"), Decimal("0.00")])
+        slot[0] += net
+        slot[1] += vat
+        slot[2] += gross
     rows: list[VatLayoutRow] = []
-    for label, _rate in _VAT_KEYS:
-        net, vat, gross = buckets[label]
+    for label in _vat_row_order(set(buckets)):
+        net, vat, gross = buckets.get(
+            label, [Decimal("0.00"), Decimal("0.00"), Decimal("0.00")]
+        )
         rows.append(
             VatLayoutRow(
                 label=label,
@@ -218,7 +262,17 @@ def _item_layout(item: InvoiceItemResponse, lp: int) -> ItemLayout:
     )
 
 
-def _paginate(items: list[ItemLayout]) -> list[list[ItemLayout]]:
+def _closing_footer_mm(vat_row_count: int) -> float:
+    """Reserve closing-block height; grow only when conditional VAT rows appear."""
+    extra = max(0, vat_row_count - len(_FIXED_VAT_LABELS))
+    return _FOOTER + (extra * _VAT_ROW_MM)
+
+
+def _paginate(
+    items: list[ItemLayout],
+    *,
+    footer_mm: float = _FOOTER,
+) -> list[list[ItemLayout]]:
     if not items:
         return [[]]
     pages: list[list[ItemLayout]] = []
@@ -229,7 +283,7 @@ def _paginate(items: list[ItemLayout]) -> list[list[ItemLayout]]:
         budget = _PAGE_H - _TOP - _BOTTOM - chrome - _THEAD
         rest = items[index:]
         need = sum(row.row_mm() for row in rest)
-        if need + _FOOTER <= budget:
+        if need + footer_mm <= budget:
             pages.append(rest)
             break
         used = 0.0
@@ -242,7 +296,7 @@ def _paginate(items: list[ItemLayout]) -> list[list[ItemLayout]]:
             take += 1
         if take == 0:
             take = 1
-        if take == len(rest) and need + _FOOTER > budget and take > 1:
+        if take == len(rest) and need + footer_mm > budget and take > 1:
             take -= 1
         pages.append(rest[:take])
         index += take
@@ -309,7 +363,10 @@ def build_sale_invoice_layout(
         qr_url=qr_url,
         correction_reason=reason,
     )
-    layout.pages = _paginate(items)
+    layout.pages = _paginate(
+        items,
+        footer_mm=_closing_footer_mm(len(layout.vat_rows)),
+    )
     return layout
 
 
