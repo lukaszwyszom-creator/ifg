@@ -1,6 +1,8 @@
 # GWO-IFG-INVOICE-EDIT-UX-0001-HOTFIX-01
 
-Data: 2026-12-09
+Data: 2026-12-09  
+**Status zamknięcia:** PRODUCTION_VERIFIED / SUCCESS  
+**Akceptacja użytkownika:** 2026-12-09 — potwierdzone poprawne działanie edycji faktury na produkcji.
 
 ## ROOT_CAUSE
 
@@ -61,6 +63,8 @@ PASS — lokalna faktura `ff97a6eb-…` / `FV/4/05/2026`:
 - qty `2`, unit_price_net `99.99`, vat `8.00`
 - total_gross `215.98`, due `2026-06-13`, form_paid_amount `10.00`
 
+Dodatkowo: **użytkownik potwierdził poprawne działanie edycji na produkcji** (2026-12-09).
+
 ## PDF_REGRESSION
 
 PASS — przyciski `PDF ↓` nadal na liście sprzedaży (E2E count > 0); generatory PDF nietknięte.
@@ -71,27 +75,60 @@ PASS — formularz „Zapisz fakturę” otwiera się; wpisanie ceny nie crashuj
 
 ## FINAL_REPO_SHA
 
-_(uzupełniane po merge)_
+`d5b87116c5bbc407b9b32d82937e254d9e8b3b9a` (merge PR #17)
 
 ## FINAL_RUNTIME_SHA
 
-_(uzupełniane po deploy)_
+`d5b87116c5bbc407b9b32d82937e254d9e8b3b9a` (DS723+; bundle `index-CzdbbqxV.js`)
 
 ## PRODUCTION_HEALTH
 
-_(uzupełniane po deploy)_
+PASS — `/health` ok; api/worker/db healthy; Guardian `deploy check` SHA-aligned.
 
 ## ACCOUNTING_DATA_UNCHANGED
 
-Testy tylko na izolowanej lokalnej FV; brak edycji produkcyjnych faktur w ramach HOTFIX.
+PASS (read-only po deploy): sale/ready_for_submission=14, sale/accepted=66, purchase/accepted=204, payment_allocations=11, ksef_source_documents=204. Brak edycji produkcyjnych FV w testach HOTFIX.
+
+## GDD / LAMUS (zarejestrowane, nie realizowane)
+
+| ID | Temat |
+|---|---|
+| GDD-0025 | Pełna suite testów + eliminacja `SKIP_TESTS=1` |
+| GDD-0026 | React Error Boundary + izolacja awarii modułów |
+| GDD-0027 | Standard E2E z rzeczywistą interakcją formularzy |
 
 ## VERDICT
 
-CHANGES_IMPLEMENTED_LOCALLY — wymaga merge + deploy + akceptacji użytkownika przed PRODUCTION_VERIFIED.
+**PRODUCTION_VERIFIED / SUCCESS**
 
 ## RELEASE STATE
 
-- [x] LOCAL_REVIEW_REQUIRED
+- [ ] LOCAL_REVIEW_REQUIRED
 - [ ] READY_FOR_DEPLOY
 - [ ] DEPLOYED_TO_DS723
-- [ ] PRODUCTION_VERIFIED
+- [x] PRODUCTION_VERIFIED
+
+---
+
+🩷 STATUS KOŃCOWY
+
+✅ Co działa
+- Hotfix czarnego ekranu na produkcji (akceptacja użytkownika)
+- Edycja FV: interakcja + zapis (E2E izolowany + prod OK)
+- Deploy SHA-aligned `d5b8711`
+
+⚠️ Znane problemy
+- GDD-0025/0026/0027 OPEN (świadomie odroczone)
+
+❌ Co nie działa
+- Brak
+
+A. Root cause — `addDays` → `toISOString` na Invalid Date w renderze edycji  
+B. Zmienione pliki — `InvoiceForm.jsx`, `invoiceFormEditCrash.test.js`, raport + assety, GDD registry  
+C. Deploy — DONE wcześniej (`d5b8711`); ten commit docs-only, bez redeploy  
+D. Testy — unit + Playwright E2E PASS; prod acceptance PASS  
+E. Następny krok — brak (GWO zamknięte); revisit GDD przy kolejnych GWO CI/FE/QA
+
+## Decyzje dla ChatGPT
+
+Brak.
