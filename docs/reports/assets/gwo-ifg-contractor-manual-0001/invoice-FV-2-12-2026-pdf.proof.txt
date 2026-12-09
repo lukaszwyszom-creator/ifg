@@ -1,0 +1,1 @@
+PDF GET /api/v1/invoices/8399dac4-ca0a-4d8b-80d5-cb393a917c95/pdf -> HTTP 200, Content-Type PDF, Content-Length 2134125, file(1)=PDF document version 1.7, number FV/2/12/2026
