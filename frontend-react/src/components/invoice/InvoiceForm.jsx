@@ -46,15 +46,24 @@ const PAYMENT_METHODS = [
   { value: 'cash', label: 'Gotówka' },
 ];
 
+function isIsoDate(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value ?? '').trim());
+}
+
 function addDays(isoDate, days) {
-  const d = new Date(`${isoDate}T12:00:00`);
-  d.setDate(d.getDate() + days);
+  if (!isIsoDate(isoDate) || !Number.isFinite(Number(days))) return '';
+  const d = new Date(`${String(isoDate).trim()}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  d.setDate(d.getDate() + Number(days));
+  if (Number.isNaN(d.getTime())) return '';
   return d.toISOString().split('T')[0];
 }
 
 function daysBetween(startIso, endIso) {
-  const start = new Date(`${startIso}T12:00:00`);
-  const end = new Date(`${endIso}T12:00:00`);
+  if (!isIsoDate(startIso) || !isIsoDate(endIso)) return NaN;
+  const start = new Date(`${String(startIso).trim()}T12:00:00`);
+  const end = new Date(`${String(endIso).trim()}T12:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return NaN;
   return Math.round((end - start) / 86400000);
 }
 
@@ -63,26 +72,31 @@ function maxDueDate(issueDate) {
 }
 
 function inferDueDateState(issueDate, dueDate) {
-  if (!dueDate) {
+  const safeIssue = isIsoDate(issueDate) ? String(issueDate).trim() : TODAY;
+  if (!isIsoDate(dueDate)) {
     return {
       mode: 'preset',
       preset: DEFAULT_DUE_PRESET,
-      custom: addDays(issueDate, DEFAULT_DUE_PRESET),
+      custom: addDays(safeIssue, DEFAULT_DUE_PRESET) || addDays(TODAY, DEFAULT_DUE_PRESET),
     };
   }
-  const diffDays = daysBetween(issueDate, dueDate);
-  if (DUE_DATE_PRESET_DAYS.includes(diffDays)) {
-    return { mode: 'preset', preset: diffDays, custom: dueDate };
+  const safeDue = String(dueDate).trim();
+  const diffDays = daysBetween(safeIssue, safeDue);
+  if (Number.isFinite(diffDays) && DUE_DATE_PRESET_DAYS.includes(diffDays)) {
+    return { mode: 'preset', preset: diffDays, custom: safeDue };
   }
-  return { mode: 'custom', preset: DEFAULT_DUE_PRESET, custom: dueDate };
+  return { mode: 'custom', preset: DEFAULT_DUE_PRESET, custom: safeDue };
 }
 
 function validateDueDate(issueDate, dueDate) {
   if (!dueDate) return 'Termin płatności jest wymagany';
+  if (!isIsoDate(issueDate)) return 'Data wystawienia jest wymagana';
+  if (!isIsoDate(dueDate)) return 'Termin płatności jest wymagany';
   if (dueDate < issueDate) {
     return 'Termin płatności nie może być wcześniejszy niż data wystawienia';
   }
-  if (dueDate > maxDueDate(issueDate)) {
+  const maxDue = maxDueDate(issueDate);
+  if (maxDue && dueDate > maxDue) {
     return `Termin płatności nie może być późniejszy niż ${MAX_DUE_DAYS} dni od daty wystawienia`;
   }
   return '';
@@ -166,13 +180,15 @@ function parseVatRatePercent(value) {
 const ITEM_TYPE_LABELS = { goods: 'Towar', service: 'Usługa' };
 
 function filterCatalogItems(catalogItems, query) {
-  const q = query.trim().toLowerCase();
-  const sorted = [...catalogItems].sort((a, b) => a.name.localeCompare(b.name, 'pl'));
+  const q = String(query ?? '').trim().toLowerCase();
+  const sorted = [...(catalogItems ?? [])].sort((a, b) =>
+    String(a?.name ?? '').localeCompare(String(b?.name ?? ''), 'pl'),
+  );
   if (!q) return sorted.slice(0, 12);
   return sorted
     .filter((item) => {
-      const name = item.name.toLowerCase();
-      const isbn = (item.isbn ?? '').toLowerCase();
+      const name = String(item?.name ?? '').toLowerCase();
+      const isbn = String(item?.isbn ?? '').toLowerCase();
       return name.includes(q) || isbn.includes(q);
     })
     .slice(0, 12);
@@ -328,14 +344,14 @@ function normalizeInitialItems(initialItems) {
     return [{ ...EMPTY_ITEM }];
   }
   return initialItems.map((i) => ({
-    name: i.name,
-    isbn: i.isbn ?? '',
-    quantity: String(Math.max(1, Math.round(Number(i.quantity)) || 1)),
-    unit: i.unit,
-    price_mode: i.price_mode ?? 'net',
-    unit_price_net: String(i.unit_price_net),
-    unit_price_gross: i.unit_price_gross != null ? String(i.unit_price_gross) : '',
-    vat_rate: normalizeVatRateForSelect(i.vat_rate),
+    name: String(i?.name ?? ''),
+    isbn: i?.isbn != null ? String(i.isbn) : '',
+    quantity: String(Math.max(1, Math.round(Number(i?.quantity)) || 1)),
+    unit: String(i?.unit || 'szt.'),
+    price_mode: i?.price_mode === 'gross' ? 'gross' : 'net',
+    unit_price_net: i?.unit_price_net != null && i.unit_price_net !== '' ? String(i.unit_price_net) : '',
+    unit_price_gross: i?.unit_price_gross != null && i.unit_price_gross !== '' ? String(i.unit_price_gross) : '',
+    vat_rate: normalizeVatRateForSelect(i?.vat_rate),
   }));
 }
 
@@ -711,9 +727,11 @@ function PaymentSection({
     ? (dueDateMode === 'preset' ? addDays(issueDate, dueDatePreset) : dueDateCustom)
     : '';
   const parsedAmountPaid = parseAmountInput(amountPaid);
+  const grossNumber = Number(totalGross);
+  const safeGross = Number.isFinite(grossNumber) ? grossNumber : 0;
   const remainingAfterPayment = parsedAmountPaid != null && parsedAmountPaid >= 0
-    ? Math.max(0, totalGross - parsedAmountPaid)
-    : totalGross;
+    ? Math.max(0, safeGross - parsedAmountPaid)
+    : safeGross;
 
   return (
     <div className={styles.block}>
