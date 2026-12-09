@@ -26,6 +26,7 @@ def create_contractor_manual(
 			street=payload.street,
 			building_no=payload.building_no,
 			apartment_no=payload.apartment_no,
+			country=payload.country or "PL",
 			actor=current_user,
 		)
 	)
