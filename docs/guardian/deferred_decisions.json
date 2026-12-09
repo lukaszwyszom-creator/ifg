@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "next_id": 25,
+  "next_id": 28,
   "items": [
     {
       "id": "GDD-0001",
@@ -359,6 +359,48 @@
       "created_at": "2026-12-02",
       "closed_at": null,
       "lamus_status": "Odroczone (LAMUS)"
+    },
+    {
+      "id": "GDD-0025",
+      "project": "IFG",
+      "module": "CI / Test Suite",
+      "type": "Process",
+      "priority": "High",
+      "status": "OPEN",
+      "defer_reason": "Pełna suite pytest ma preexisting failures; deploy wymaga SKIP_TESTS=1. Naprawa suite jest poza zakresem HOTFIX edycji FV i nie powinna blokować krytycznej poprawki UX.",
+      "description": "Ustabilizować pełną suite testów IFG (pytest unit/integration) i wyeliminować konieczność SKIP_TESTS=1 przy deploy-ds723. Zakres: inwentaryzacja faili preexisting, naprawa lub izolacja flaky/env-dependent, bramka CI zielona przed deployem bez skip.",
+      "review_when": "Przy kolejnym GWO CI/CD lub przed następnym większym release wymagającym pełnej bramki testowej.",
+      "source": "GWO-IFG-INVOICE-EDIT-UX-0001-HOTFIX-01 (user acceptance close + LAMUS)",
+      "created_at": "2026-12-09",
+      "closed_at": null
+    },
+    {
+      "id": "GDD-0026",
+      "project": "IFG",
+      "module": "Frontend / React Resilience",
+      "type": "Reliability",
+      "priority": "High",
+      "status": "OPEN",
+      "defer_reason": "Brak Error Boundary powodował odmontowanie całego #root (czarny ekran) przy wyjątku w InvoiceForm. Wprowadzenie boundary i izolacji awarii to osobny zakres UX/architektury, nie część hotfixu addDays.",
+      "description": "Wprowadzić React Error Boundary (root + izolacja per moduł: faktury, dashboard, magazyn, płatności) tak, aby nieobsłużony wyjątek renderu nie kasował całej aplikacji. Opcjonalnie: fallback UI z możliwością powrotu i logowaniem błędu.",
+      "review_when": "Przy następnym GWO frontend reliability / po kolejnym P1 crashu UI, najpóźniej przed większą przebudową shella aplikacji.",
+      "source": "GWO-IFG-INVOICE-EDIT-UX-0001-HOTFIX-01 (black screen root cause; user acceptance close + LAMUS)",
+      "created_at": "2026-12-09",
+      "closed_at": null
+    },
+    {
+      "id": "GDD-0027",
+      "project": "IFG",
+      "module": "QA / E2E Standards",
+      "type": "Process",
+      "priority": "High",
+      "status": "OPEN",
+      "defer_reason": "Testy GWO ograniczały się do obecności przycisków/komponentów i nie wykryły crashu przy interakcji z polami formularza. Standard E2E wymaga osobnej decyzji i wdrożenia w procesie, poza hotfixem.",
+      "description": "Rozszerzyć standard testów E2E IFG o obowiązkową rzeczywistą interakcję z formularzami (wpisywanie, czyszczenie pól, zapis, reopen) oraz bramki: uncaught JS=0, React render crash=0, utrata danych formularza=0. Zaktualizować checklistę GWO/Guardian report.",
+      "review_when": "Przy najbliższym GWO dotyczącym jakości / Guardian reporting standards lub przed kolejnym GWO formularzy faktur.",
+      "source": "GWO-IFG-INVOICE-EDIT-UX-0001-HOTFIX-01 (PREVIOUS_TEST_COVERAGE_GAP; user acceptance close + LAMUS)",
+      "created_at": "2026-12-09",
+      "closed_at": null
     }
   ]
 }
