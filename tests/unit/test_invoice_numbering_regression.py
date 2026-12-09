@@ -293,3 +293,59 @@ def test_update_backfills_missing_sale_number_local(
 
     assert updated.number_local == "FV/1/06/2026"
     assert svc.get_invoice(created.id).number_local == "FV/1/06/2026"
+
+
+def test_update_rejects_issue_date_inconsistent_with_number(
+    db: Session,
+    actor: AuthenticatedUser,
+    override_settings,
+) -> None:
+    from app.domain.exceptions import InvalidInvoiceError
+
+    buyer = _buyer(db)
+    svc = _invoice_service(db)
+    with _settings_ctx(override_settings):
+        created = svc.create_invoice(_create_payload(buyer.id, issue_date=date(2026, 6, 17)), actor)
+        assert created.number_local == "FV/1/06/2026"
+        original_id = created.id
+
+        with pytest.raises(InvalidInvoiceError, match="niespójna z numerem"):
+            svc.update_invoice(
+                created.id,
+                _create_payload(buyer.id, issue_date=date(2026, 7, 1)),
+                actor,
+            )
+
+        current = svc.get_invoice(original_id)
+        assert current.id == original_id
+        assert current.number_local == "FV/1/06/2026"
+        assert current.issue_date == date(2026, 6, 17)
+
+
+def test_update_preserves_number_and_recalculates_totals(
+    db: Session,
+    actor: AuthenticatedUser,
+    override_settings,
+) -> None:
+    buyer = _buyer(db)
+    svc = _invoice_service(db)
+    with _settings_ctx(override_settings):
+        created = svc.create_invoice(_create_payload(buyer.id, issue_date=date(2026, 6, 17)), actor)
+        payload = _create_payload(buyer.id, issue_date=date(2026, 6, 18))
+        payload["items"] = [
+            {
+                "name": "Pozycja edytowana",
+                "quantity": "3",
+                "unit": "szt.",
+                "unit_price_net": "50.00",
+                "vat_rate": "23",
+            }
+        ]
+        updated = svc.update_invoice(created.id, payload, actor)
+
+    assert updated.id == created.id
+    assert updated.number_local == created.number_local
+    assert updated.status == InvoiceStatus.READY_FOR_SUBMISSION
+    assert str(updated.total_net) == "150.00"
+    assert str(updated.total_vat) == "34.50"
+    assert str(updated.total_gross) == "184.50"

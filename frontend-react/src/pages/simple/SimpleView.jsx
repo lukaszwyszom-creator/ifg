@@ -80,6 +80,7 @@ export default function SimpleView() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
+  const [editLoadError, setEditLoadError] = useState('');
   const openInvoiceRequestRef = useRef(0);
   const loadInvoicePool = useAppStore((s) => s.loadInvoicePool);
   const refreshAllInvoicePools = useAppStore((s) => s.refreshAllInvoicePools);
@@ -216,6 +217,7 @@ export default function SimpleView() {
     setSaved(null);
     setShowForm(false);
     setPreviewHtml('');
+    setEditLoadError('');
     setActiveMode(mode);
 
     if (mode === 'edit') {
@@ -227,7 +229,12 @@ export default function SimpleView() {
         setActiveInvoice(full);
       } catch {
         if (requestId !== openInvoiceRequestRef.current) return;
-        setActiveInvoice(invoice);
+        // Nie edytuj na podstawie niepełnych danych z listy.
+        setActiveInvoice(null);
+        setActiveMode('preview');
+        setEditLoadError(
+          'Nie udało się pobrać pełnych danych faktury. Edycja została zablokowana.',
+        );
       } finally {
         if (requestId === openInvoiceRequestRef.current) {
           setEditLoading(false);
@@ -252,6 +259,7 @@ export default function SimpleView() {
   const handleCloseActive = useCallback(() => {
     openInvoiceRequestRef.current += 1;
     setEditLoading(false);
+    setEditLoadError('');
     setActiveInvoice(null);
     setPreviewHtml('');
     setActiveMode('preview');
@@ -388,6 +396,10 @@ export default function SimpleView() {
         </div>
       )}
 
+      {editLoadError && (
+        <div className="alert alert-error">{editLoadError}</div>
+      )}
+
       {editLoading && (
         <div className={styles.formWrap}>
           <div className={styles.sub}>Ładowanie faktury...</div>
@@ -398,9 +410,13 @@ export default function SimpleView() {
         <div className={styles.formWrap}>
           <div className={styles.header}>
             <div className={styles.sub}>
-              {activeMode === 'edit' ? 'Edycja faktury' : 'Podgląd faktury'}
+              {activeMode === 'edit'
+                ? `Edycja faktury ${activeInvoice.number_local || ''}`.trim()
+                : 'Dokument zablokowany do edycji'}
             </div>
-            <button className="btn btn-ghost" onClick={handleCloseActive}>Zamknij</button>
+            <button className="btn btn-ghost" onClick={handleCloseActive}>
+              {activeMode === 'edit' ? 'Anuluj' : 'Zamknij'}
+            </button>
           </div>
 
           {activeMode === 'edit' ? (
@@ -408,11 +424,12 @@ export default function SimpleView() {
               key={`${activeInvoice.id}-${activeInvoice.updated_at ?? ''}-${activeInvoice.form_paid_amount ?? ''}`}
               initial={activeInvoice}
               onSubmit={handleUpdate}
+              onCancel={handleCloseActive}
               loading={saving}
             />
           ) : (
             <div className={styles.section}>
-              <div className={styles.sub}>Status: W toku / zaakceptowana – edycja zablokowana</div>
+              <div className={styles.sub}>Status: W toku / zaakceptowana – edycja zablokowana. Użyj przycisku PDF na liście.</div>
               <div className={styles.header}>
                 <button
                   className="btn btn-primary"

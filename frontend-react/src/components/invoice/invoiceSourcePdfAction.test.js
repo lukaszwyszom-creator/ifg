@@ -1,5 +1,6 @@
 /**
- * Zakup: jeden przycisk PDF otwierany inline. Sprzedaż zostaje przy Podgląd + PDF ↓.
+ * Zakup: jeden przycisk PDF otwierany inline.
+ * Sprzedaż: Edycja (gdy edytowalna) + PDF ↓; bez Podglądu.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,12 +27,17 @@ test('zakup ma jeden przycisk PDF bez wymuszonego druku', () => {
   );
   assert.equal(purchaseButton.includes('Podgląd'), false);
   assert.equal(purchaseButton.includes('PDF ↓'), false);
+  assert.equal(purchaseButton.includes('Edycja'), false);
 });
 
-test('sprzedaż zachowuje Podgląd i pobieranie PDF', () => {
-  assert.match(jsx, /handleOpenPreview/);
+test('sprzedaż ma Edycję dla statusów edytowalnych i PDF bez Podglądu', () => {
+  assert.equal(jsx.includes('handleOpenPreview'), false);
+  assert.equal(jsx.includes("'Podgląd'"), false);
+  assert.equal(jsx.includes('"Podgląd"'), false);
+  assert.match(jsx, /handleOpenEdit/);
+  assert.match(jsx, /isInvoiceEditable\(invoice\.status\)/);
+  assert.match(jsx, /Edycja/);
   assert.match(jsx, /handleDownloadPdf/);
-  assert.match(jsx, /Podgląd/);
   assert.match(jsx, /PDF ↓/);
 });
 

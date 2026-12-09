@@ -741,3 +741,115 @@ class TestIsInvoiceEditable:
         """Próba użycia usuniętego statusu draft rzuca błąd."""
         with pytest.raises(ValueError):
             InvoiceService.is_invoice_editable("draft")
+
+
+class TestUpdateInvoiceGuards:
+    """GWO-IFG-INVOICE-EDIT-UX-0001 — guardy aktualizacji."""
+
+    def _payload(self, buyer_id, *, issue_date=date(2026, 4, 5)):
+        return {
+            "buyer_id": buyer_id,
+            "issue_date": issue_date,
+            "sale_date": issue_date,
+            "due_date": issue_date + timedelta(days=14),
+            "payment_method": "transfer",
+            "currency": "PLN",
+            "items": [
+                {
+                    "name": "Usługa",
+                    "quantity": "2",
+                    "unit": "szt.",
+                    "unit_price_net": "100.00",
+                    "vat_rate": "23",
+                }
+            ],
+        }
+
+    def _prepare_sale(
+        self,
+        service: InvoiceService,
+        sample_invoice: Invoice,
+        *,
+        status: InvoiceStatus = InvoiceStatus.READY_FOR_SUBMISSION,
+        direction: str = "sale",
+    ):
+        sample_invoice.status = status
+        sample_invoice.direction = direction
+        sample_invoice.payment_method = PaymentMethod.TRANSFER
+        sample_invoice.due_date = date(2026, 4, 19)
+        service.invoice_repository.lock_for_update.return_value = sample_invoice
+        service.invoice_repository.update.return_value = sample_invoice
+        buyer_id = uuid4()
+        contractor = MagicMock()
+        contractor.id = buyer_id
+        service.contractor_repository.get_by_id.return_value = contractor
+        service.contractor_repository.get_by_nip.return_value = contractor
+        return buyer_id
+
+    @patch.object(InvoiceService, "_build_company_snapshot")
+    @patch.object(InvoiceService, "_validate_company_snapshot")
+    @patch.object(InvoiceService, "_resolve_buyer_snapshot")
+    def test_update_preserves_id_and_number(
+        self,
+        mock_buyer_snap,
+        mock_validate_company,
+        mock_company_snap,
+        service: InvoiceService,
+        actor: AuthenticatedUser,
+        sample_invoice: Invoice,
+    ):
+        buyer_id = self._prepare_sale(service, sample_invoice)
+        mock_buyer_snap.return_value = dict(sample_invoice.buyer_snapshot)
+        mock_company_snap.return_value = dict(sample_invoice.seller_snapshot)
+        original_id = sample_invoice.id
+        original_number = sample_invoice.number_local
+
+        updated = service.update_invoice(
+            sample_invoice.id, self._payload(buyer_id), actor
+        )
+
+        assert updated.id == original_id
+        assert updated.number_local == original_number
+        assert updated.status == InvoiceStatus.READY_FOR_SUBMISSION
+        service.audit_service.record.assert_called()
+
+    @pytest.mark.parametrize(
+        "status",
+        [InvoiceStatus.SENDING, InvoiceStatus.ACCEPTED],
+    )
+    def test_update_blocks_sending_and_accepted(
+        self,
+        service: InvoiceService,
+        actor: AuthenticatedUser,
+        sample_invoice: Invoice,
+        status: InvoiceStatus,
+    ):
+        buyer_id = self._prepare_sale(service, sample_invoice, status=status)
+        with pytest.raises(InvalidStatusTransitionError, match="nie może być edytowana"):
+            service.update_invoice(sample_invoice.id, self._payload(buyer_id), actor)
+
+    def test_update_blocks_purchase(
+        self,
+        service: InvoiceService,
+        actor: AuthenticatedUser,
+        sample_invoice: Invoice,
+    ):
+        buyer_id = self._prepare_sale(
+            service, sample_invoice, direction="purchase"
+        )
+        with pytest.raises(InvalidInvoiceError, match="zakupowych"):
+            service.update_invoice(sample_invoice.id, self._payload(buyer_id), actor)
+
+    def test_update_blocks_numbering_inconsistency(
+        self,
+        service: InvoiceService,
+        actor: AuthenticatedUser,
+        sample_invoice: Invoice,
+    ):
+        buyer_id = self._prepare_sale(service, sample_invoice)
+        with pytest.raises(InvalidInvoiceError, match="niespójna z numerem"):
+            service.update_invoice(
+                sample_invoice.id,
+                self._payload(buyer_id, issue_date=date(2026, 5, 1)),
+                actor,
+            )

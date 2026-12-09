@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { invoicesApi } from '../../api/invoices';
 import { formatAmountByCurrency } from '../../utils/amountFormatting';
 import InvoiceActions from './InvoiceActions';
-import { getInvoiceOpenMode } from './invoiceOpenMode';
+import { getInvoiceOpenMode, isInvoiceEditable } from './invoiceOpenMode';
 import { getPurchaseDisplayNumber } from '../../utils/purchaseInvoiceDisplay';
 import { extractBuyerContactLines, formatContractorPopupTitle } from './buyerContact';
 import styles from './InvoiceCardList.module.css';
@@ -279,7 +279,6 @@ export default function InvoiceCardList({
   emptyMsg = 'Brak faktur',
 }) {
   const [pdfLoadingId, setPdfLoadingId] = useState(null);
-  const [previewLoadingId, setPreviewLoadingId] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const contractorHeader = direction === 'purchase' ? 'Sprzedawca' : 'Nabywca';
@@ -607,38 +606,11 @@ export default function InvoiceCardList({
     }
   };
 
-  const handleOpenPreview = async (e, invoice) => {
+  const handleOpenEdit = (e, invoice) => {
     e.stopPropagation();
-    setPreviewLoadingId(invoice.id);
-    const previewWindow = window.open('about:blank', '_blank');
-    if (previewWindow) {
-      previewWindow.opener = null;
-      previewWindow.document.write('<p>Ładowanie podglądu...</p>');
-      previewWindow.document.close();
-    }
-
-    try {
-      const html = await invoicesApi.getPreview(invoice.id);
-      const blob = new Blob([html], { type: 'text/html' });
-      const url = URL.createObjectURL(blob);
-
-      if (previewWindow) {
-        previewWindow.location.href = url;
-      } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
-      }
-
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (err) {
-      console.error('Błąd podglądu faktury:', err);
-      if (previewWindow) {
-        previewWindow.document.open();
-        previewWindow.document.write('<p>Nie udało się otworzyć podglądu faktury.</p>');
-        previewWindow.document.close();
-      }
-    } finally {
-      setPreviewLoadingId(null);
-    }
+    if (direction !== 'sale' || !onOpenInvoice) return;
+    if (!isInvoiceEditable(invoice.status)) return;
+    onOpenInvoice(invoice, 'edit');
   };
 
   if (loading) {
@@ -729,11 +701,14 @@ export default function InvoiceCardList({
             <div key={invoice.id} className={styles.card}>
               <div
                 className={`${styles.cardContent} ${styles.invoiceGrid}`}
-                role={onOpenInvoice ? 'button' : undefined}
-                tabIndex={onOpenInvoice ? 0 : undefined}
-                onClick={() => onOpenInvoice?.(invoice, getInvoiceOpenMode(invoice.status))}
+                role={direction === 'sale' && onOpenInvoice ? 'button' : undefined}
+                tabIndex={direction === 'sale' && onOpenInvoice ? 0 : undefined}
+                onClick={() => {
+                  if (direction !== 'sale' || !onOpenInvoice) return;
+                  onOpenInvoice(invoice, getInvoiceOpenMode(invoice.status));
+                }}
                 onKeyDown={(e) => {
-                  if (!onOpenInvoice) return;
+                  if (direction !== 'sale' || !onOpenInvoice) return;
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     onOpenInvoice(invoice, getInvoiceOpenMode(invoice.status));
@@ -853,18 +828,15 @@ export default function InvoiceCardList({
                       </button>
                     ) : (
                       <>
-                        <button
-                          className={`btn btn-sm ${styles.pdfButton}`}
-                          onClick={(e) => handleOpenPreview(e, invoice)}
-                          disabled={previewLoadingId === invoice.id}
-                          title="Podgląd faktury"
-                        >
-                          {previewLoadingId === invoice.id ? (
-                            <span className="spinner" style={{ width: 12, height: 12 }} />
-                          ) : (
-                            'Podgląd'
-                          )}
-                        </button>
+                        {onOpenInvoice && isInvoiceEditable(invoice.status) && (
+                          <button
+                            className={`btn btn-sm ${styles.pdfButton}`}
+                            onClick={(e) => handleOpenEdit(e, invoice)}
+                            title="Edytuj fakturę"
+                          >
+                            Edycja
+                          </button>
+                        )}
                         <button
                           className={`btn btn-sm ${styles.pdfButton}`}
                           disabled={pdfLoadingId === invoice.id}
