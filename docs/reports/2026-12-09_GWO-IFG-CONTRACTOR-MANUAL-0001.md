@@ -101,7 +101,7 @@ PASS (read-only po deploy, bez tworzenia danych testowych na prod):
 ## FINAL_REPO_SHA
 
 Feature merge: `5d060883652163357153a8a86f95047e3e465a90` (PR #21).  
-Docs tip (po raporcie clean-build): _(uzupełnić po merge docs PR)_
+Docs tip (clean-build report PR #23): `bb2935817b55fa59f9eca2ecb53feda454ee0fc0`
 
 ## FINAL_RUNTIME_SHA
 
