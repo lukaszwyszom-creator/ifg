@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.exceptions import ExternalServiceError, NotFoundError
+from app.core.exceptions import ConflictError, ExternalServiceError, NotFoundError, ValidationError
 from app.core.security import AuthenticatedUser
 from app.core.utils import to_uuid
 from app.persistence.models.contractor import ContractorORM
@@ -38,30 +38,54 @@ class ContractorService:
 
     def create_manual(self, nip: str, name: str, city: str, postal_code: str,
                        street: str | None, building_no: str | None,
-                       apartment_no: str | None, actor: AuthenticatedUser) -> dict:
-        """Tworzy kontrahenta ręcznie (bez zapytania do REGON).
+                       apartment_no: str | None, actor: AuthenticatedUser,
+                       country: str | None = "PL") -> dict:
+        """Tworzy kontrahenta ręcznie (bez zapytania do REGON), source=manual.
 
-        Używane wyłącznie w środowiskach testowych / dla kontrahentów zagranicznych.
+        Poprawna suma kontrolna NIP nie stanowi dowodu istnienia podmiotu w KAS.
         """
-        normalized_nip = nip.strip()
+        normalized_nip = self._normalize_nip(nip)
+        self._validate_nip_or_raise(normalized_nip)
+
+        cleaned_name = (name or "").strip()
+        cleaned_city = (city or "").strip()
+        cleaned_postal = (postal_code or "").strip()
+        cleaned_street = (street or "").strip() or None
+        cleaned_building = (building_no or "").strip() or None
+        cleaned_apartment = (apartment_no or "").strip() or None
+        cleaned_country = ((country or "PL").strip() or "PL")
+
+        if not cleaned_name:
+            raise ValidationError("Nazwa kontrahenta jest wymagana.")
+        if not cleaned_city:
+            raise ValidationError("Miejscowość jest wymagana.")
+        if not cleaned_postal:
+            raise ValidationError("Kod pocztowy jest wymagany.")
+        if not cleaned_street and not cleaned_building:
+            raise ValidationError("Podaj ulicę lub numer budynku.")
+
         existing = self.contractor_repository.get_by_nip(normalized_nip)
         if existing is not None:
-            return self._build_response(
-                existing,
-                self.contractor_override_repository.get_active_by_contractor_id(existing.id),
+            raise ConflictError(
+                f"Kontrahent o NIP {normalized_nip} już istnieje w bazie IFG."
             )
 
-        from datetime import UTC, datetime
+        now = datetime.now(UTC)
         contractor = ContractorORM(
             nip=normalized_nip,
-            name=name,
-            city=city,
-            postal_code=postal_code,
-            street=street,
-            building_no=building_no,
-            apartment_no=apartment_no,
+            name=cleaned_name,
+            city=cleaned_city,
+            postal_code=cleaned_postal,
+            street=cleaned_street,
+            building_no=cleaned_building,
+            apartment_no=cleaned_apartment,
+            country=cleaned_country,
             source="manual",
-            source_fetched_at=datetime.now(UTC),
+            source_fetched_at=now,
+            # Ręczny wpis nie wygasa — REGON nie nadpisuje go automatycznie.
+            cache_valid_until=now + timedelta(days=3650),
+            lookup_last_status="manual",
+            lookup_last_error=None,
         )
         self.contractor_repository.add(contractor)
         self.audit_service.record(
@@ -70,7 +94,7 @@ class ContractorService:
             event_type="contractor.manual_create",
             entity_type="contractor",
             entity_id=str(contractor.id),
-            metadata={"nip": normalized_nip},
+            metadata={"nip": normalized_nip, "source": "manual"},
         )
         self.session.commit()
         self.session.refresh(contractor)
@@ -87,17 +111,19 @@ class ContractorService:
 
         if contractor is not None and not force_refresh and self._is_cache_fresh(contractor):
             logger.info(
-                "contractor.lookup cache_hit: nip=%s force_refresh=%s",
+                "contractor.lookup cache_hit: nip=%s force_refresh=%s source=%s",
                 normalized_nip,
                 force_refresh,
+                contractor.source,
             )
             return self._build_response(contractor, active_override)
 
         logger.info(
-            "contractor.lookup regon_fetch: nip=%s force_refresh=%s local_exists=%s",
+            "contractor.lookup regon_fetch: nip=%s force_refresh=%s local_exists=%s source=%s",
             normalized_nip,
             force_refresh,
             contractor is not None,
+            getattr(contractor, "source", None),
         )
 
         try:
@@ -137,6 +163,20 @@ class ContractorService:
                 f"Nie znaleziono kontrahenta dla NIP {normalized_nip} "
                 "w bazie lokalnej ani w REGON."
             )
+
+        # Ręcznie dodany kontrahent: REGON nie nadpisuje danych (nawet przy force_refresh).
+        if contractor is not None and contractor.source == "manual":
+            contractor.lookup_last_status = "regon_available_manual_kept"
+            contractor.lookup_last_error = None
+            self.contractor_repository.save(contractor)
+            self.session.commit()
+            self.session.refresh(contractor)
+            logger.info(
+                "contractor.lookup manual_protected: nip=%s force_refresh=%s",
+                normalized_nip,
+                force_refresh,
+            )
+            return self._build_response(contractor, active_override)
 
         contractor = self._upsert_from_regon(contractor=contractor, lookup_result=lookup_result)
         active_override = self.contractor_override_repository.get_active_by_contractor_id(contractor.id)
@@ -253,18 +293,29 @@ class ContractorService:
     def _normalize_nip(nip: str) -> str:
         return "".join(character for character in nip if character.isdigit())
 
-    @staticmethod
-    def _validate_nip(nip: str) -> None:
+    @classmethod
+    def _validate_nip_or_raise(cls, nip: str) -> None:
+        """Walidacja formalna NIP — ValidationError (dla create / API create)."""
         if len(nip) != 10 or not nip.isdigit():
-            raise NotFoundError("Nieprawidlowy format NIP.")
+            raise ValidationError("Nieprawidłowy format NIP.")
 
         weights = [6, 5, 7, 2, 3, 4, 5, 6, 7]
         checksum = sum(int(digit) * weight for digit, weight in zip(nip[:9], weights, strict=True)) % 11
         if checksum == 10 or checksum != int(nip[9]):
-            raise NotFoundError("Nieprawidlowy numer NIP.")
+            raise ValidationError("Nieprawidłowy numer NIP (błąd sumy kontrolnej).")
+
+    @classmethod
+    def _validate_nip(cls, nip: str) -> None:
+        """Walidacja NIP na ścieżce lookup — NotFoundError (kompatybilność API)."""
+        try:
+            cls._validate_nip_or_raise(nip)
+        except ValidationError as exc:
+            raise NotFoundError(str(exc.message)) from exc
 
     @staticmethod
     def _is_cache_fresh(contractor: ContractorORM) -> bool:
+        if contractor.source == "manual":
+            return True
         return contractor.cache_valid_until is not None and contractor.cache_valid_until >= datetime.now(UTC)
 
     @staticmethod

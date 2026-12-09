@@ -3,7 +3,10 @@ import { contractorsApi } from '../../api/contractors';
 import { warehouseItemsApi } from '../../api/warehouseItems';
 import { catalogItemToLineFields } from './catalogItemLineFromWarehouse';
 import { canBuildAdresL1, formatAdresL1, shouldShowBuyerAddressEditor } from './partyAddress';
+import { isValidNipChecksum, nipFormalError, normalizeNip } from '../../utils/nip';
 import styles from './InvoiceForm.module.css';
+
+const MF_NIP_SEARCH_URL = 'https://sprawdznip.podatki.gov.pl/';
 
 const BUYER_ADDRESS_FIELDS = ['street', 'building_no', 'apartment_no', 'postal_code', 'city'];
 const FOCUS_BUYER_ADDRESS_KEY = 'ifgFocusBuyerAddress';
@@ -420,19 +423,26 @@ function formatVatRateLabel(value) {
 }
 
 function useBuyerLookup(initialBuyerNip) {
-  const [buyerNip, setBuyerNip] = useState(initialBuyerNip ?? '');
+  const [buyerNip, setBuyerNip] = useState(normalizeNip(initialBuyerNip));
   const [buyerInfo, setBuyerInfo] = useState(null);
   const [nipError, setNipError] = useState('');
+  /** @type {[null|'not_found'|'service_unavailable', Function]} */
+  const [lookupState, setLookupState] = useState(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
   const debouncedNip = useDebounce(buyerNip, 600);
 
   useEffect(() => {
-    const nip = String(initialBuyerNip ?? '').trim();
-    if (nip.length !== 10) return undefined;
+    const nip = normalizeNip(initialBuyerNip);
+    if (nip.length !== 10 || !isValidNipChecksum(nip)) return undefined;
 
     let cancelled = false;
     contractorsApi.getByNip(nip)
       .then((contractor) => {
-        if (!cancelled) setBuyerInfo(contractor);
+        if (!cancelled) {
+          setBuyerInfo(contractor);
+          setLookupState(null);
+          setNipError('');
+        }
       })
       .catch(() => {});
 
@@ -442,44 +452,78 @@ function useBuyerLookup(initialBuyerNip) {
   useEffect(() => {
     if (debouncedNip.length !== 10) {
       setBuyerInfo(null);
-      return;
+      setLookupState(null);
+      setNipError('');
+      setLookupBusy(false);
+      return undefined;
+    }
+
+    const formal = nipFormalError(debouncedNip);
+    if (formal) {
+      setBuyerInfo(null);
+      setLookupState(null);
+      setNipError(formal);
+      setLookupBusy(false);
+      return undefined;
     }
 
     let cancelled = false;
     setNipError('');
+    setLookupState(null);
+    setLookupBusy(true);
 
     const lookup = async () => {
-      // Próba 1: kontrahent w lokalnej bazie
+      // Próba 1: lokalna baza (w tym ręcznie dodani) + świeży cache REGON
       try {
         const c = await contractorsApi.getByNip(debouncedNip);
-        if (!cancelled) setBuyerInfo(c);
+        if (!cancelled) {
+          setBuyerInfo(c);
+          setLookupState(null);
+          setNipError('');
+        }
         return;
       } catch (err) {
         if (cancelled) return;
-        // Tylko przy 404 próbujemy REGON; inne błędy od razu jako błąd
-        if (err.response?.status && err.response.status !== 404) {
+        const status = err.response?.status;
+        if (status && status !== 404) {
           setBuyerInfo(null);
+          setLookupState('service_unavailable');
           const apiMessage = err.response?.data?.error?.message;
           setNipError(
-            apiMessage || 'Błąd pobierania danych — spróbuj ponownie',
+            apiMessage || 'Usługa REGON jest niedostępna — możesz dodać kontrahenta ręcznie',
           );
           return;
         }
       }
 
-      // Próba 2: odśwież z REGON (refresh sam zwraca dane kontrahenta)
+      // Próba 2: wymuszone odświeżenie REGON
       try {
         const c = await contractorsApi.refresh(debouncedNip);
-        if (!cancelled) setBuyerInfo(c);
-      } catch {
         if (!cancelled) {
-          setBuyerInfo(null);
-          setNipError('Nie znaleziono kontrahenta — sprawdź NIP lub dodaj kontrahenta ręcznie');
+          setBuyerInfo(c);
+          setLookupState(null);
+          setNipError('');
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setBuyerInfo(null);
+        const status = err.response?.status;
+        const apiMessage = err.response?.data?.error?.message;
+        if (status === 404) {
+          setLookupState('not_found');
+          setNipError('Nie znaleziono kontrahenta w REGON');
+        } else {
+          setLookupState('service_unavailable');
+          setNipError(
+            apiMessage || 'Usługa REGON jest niedostępna — możesz dodać kontrahenta ręcznie',
+          );
         }
       }
     };
 
-    lookup();
+    lookup().finally(() => {
+      if (!cancelled) setLookupBusy(false);
+    });
     return () => { cancelled = true; };
   }, [debouncedNip]);
 
@@ -489,7 +533,211 @@ function useBuyerLookup(initialBuyerNip) {
     buyerInfo,
     setBuyerInfo,
     nipError,
+    setNipError,
+    lookupState,
+    setLookupState,
+    lookupBusy,
   };
+}
+
+function emptyManualContractorForm(nip = '') {
+  return {
+    nip: normalizeNip(nip),
+    name: '',
+    street: '',
+    building_no: '',
+    apartment_no: '',
+    postal_code: '',
+    city: '',
+    country: 'Polska',
+  };
+}
+
+function ManualContractorForm({
+  initialNip,
+  onSaved,
+  onCancel,
+  busy,
+  setBusy,
+}) {
+  const [form, setForm] = useState(() => emptyManualContractorForm(initialNip));
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    setForm((prev) => ({ ...prev, nip: normalizeNip(initialNip) }));
+  }, [initialNip]);
+
+  const update = (field, value) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFormError('');
+
+    const formal = nipFormalError(form.nip);
+    if (formal) {
+      setFormError(formal);
+      return;
+    }
+    if (!String(form.name || '').trim()) {
+      setFormError('Podaj pełną nazwę kontrahenta');
+      return;
+    }
+    if (!String(form.city || '').trim()) {
+      setFormError('Podaj miejscowość');
+      return;
+    }
+    if (!String(form.postal_code || '').trim()) {
+      setFormError('Podaj kod pocztowy');
+      return;
+    }
+    if (!String(form.street || '').trim() && !String(form.building_no || '').trim()) {
+      setFormError('Podaj ulicę lub numer budynku');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const countryRaw = String(form.country || '').trim();
+      const country = !countryRaw || /^polska$/i.test(countryRaw) ? 'PL' : countryRaw;
+      const created = await contractorsApi.createManual({
+        nip: normalizeNip(form.nip),
+        name: String(form.name).trim(),
+        street: String(form.street || '').trim() || null,
+        building_no: String(form.building_no || '').trim() || null,
+        apartment_no: String(form.apartment_no || '').trim() || null,
+        postal_code: String(form.postal_code).trim(),
+        city: String(form.city).trim(),
+        country,
+      });
+      onSaved(created);
+    } catch (err) {
+      const status = err.response?.status;
+      const apiMessage = err.response?.data?.error?.message
+        || err.response?.data?.detail
+        || (Array.isArray(err.response?.data?.detail)
+          ? err.response.data.detail.map((d) => d.msg || d).join('; ')
+          : null);
+      if (status === 409) {
+        setFormError(apiMessage || 'Kontrahent o tym NIP już istnieje w bazie IFG');
+      } else {
+        setFormError(apiMessage || 'Nie udało się zapisać kontrahenta');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className={styles.manualContractorBlock}
+      id="manual-contractor-form"
+      role="region"
+      aria-label="Dodaj kontrahenta ręcznie"
+    >
+      <div className={styles.manualContractorTitle}>Dodaj kontrahenta ręcznie</div>
+      <p className={styles.manualContractorHint}>
+        Dane zostaną zapisane w bazie IFG (źródło: ręczne). Poprawna suma kontrolna NIP
+        nie potwierdza nadania numeru przez KAS.
+      </p>
+      <div className={styles.manualContractorGrid}>
+        <div className={`form-group ${styles.compactField}`}>
+          <label className="form-label">NIP *</label>
+          <input className="input" type="text" value={form.nip} readOnly />
+        </div>
+        <div className={`form-group ${styles.compactField} ${styles.manualContractorName}`}>
+          <label className="form-label">Pełna nazwa *</label>
+          <input
+            className="input"
+            type="text"
+            value={form.name}
+            onChange={(e) => update('name', e.target.value)}
+            autoComplete="organization"
+          />
+        </div>
+        <div className={`form-group ${styles.compactField}`}>
+          <label className="form-label">Ulica</label>
+          <input
+            className="input"
+            type="text"
+            value={form.street}
+            onChange={(e) => update('street', e.target.value)}
+            autoComplete="address-line1"
+          />
+        </div>
+        <div className={`form-group ${styles.compactField}`}>
+          <label className="form-label">Nr budynku</label>
+          <input
+            className="input"
+            type="text"
+            value={form.building_no}
+            onChange={(e) => update('building_no', e.target.value)}
+          />
+        </div>
+        <div className={`form-group ${styles.compactField}`}>
+          <label className="form-label">Nr lokalu</label>
+          <input
+            className="input"
+            type="text"
+            value={form.apartment_no}
+            onChange={(e) => update('apartment_no', e.target.value)}
+          />
+        </div>
+        <div className={`form-group ${styles.compactField}`}>
+          <label className="form-label">Kod pocztowy *</label>
+          <input
+            className="input"
+            type="text"
+            value={form.postal_code}
+            onChange={(e) => update('postal_code', e.target.value)}
+            autoComplete="postal-code"
+          />
+        </div>
+        <div className={`form-group ${styles.compactField}`}>
+          <label className="form-label">Miejscowość *</label>
+          <input
+            className="input"
+            type="text"
+            value={form.city}
+            onChange={(e) => update('city', e.target.value)}
+            autoComplete="address-level2"
+          />
+        </div>
+        <div className={`form-group ${styles.compactField}`}>
+          <label className="form-label">Kraj</label>
+          <input
+            className="input"
+            type="text"
+            value={form.country}
+            onChange={(e) => update('country', e.target.value)}
+            autoComplete="country-name"
+          />
+        </div>
+      </div>
+      {formError && <div className={`alert alert-error ${styles.manualContractorError}`}>{formError}</div>}
+      <div className={styles.manualContractorActions}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy}
+          onClick={handleSubmit}
+        >
+          {busy ? <span className="spinner" /> : null}
+          Zapisz kontrahenta
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={busy}
+          onClick={onCancel}
+        >
+          Anuluj
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function useInvoiceItems(initialItems, invoiceId) {
@@ -545,6 +793,8 @@ function BuyerFields({
   buyerNip,
   setBuyerNip,
   nipError,
+  lookupState,
+  lookupBusy,
   buyerInfo,
   buyerNameFallback = '',
   buyerAddress,
@@ -552,6 +802,11 @@ function BuyerFields({
   addressIncomplete,
   addressPreview,
   showAddressEditor,
+  showManualForm,
+  setShowManualForm,
+  onManualContractorSaved,
+  manualBusy,
+  setManualBusy,
 }) {
   const updateAddress = (field, value) => {
     setBuyerAddress((prev) => ({ ...prev, [field]: value }));
@@ -560,6 +815,14 @@ function BuyerFields({
   const displayName = buyerInfo
     ? `${buyerInfo.name}${buyerAddress.city ? ` (${buyerAddress.city})` : ''}`
     : buyerNameFallback;
+
+  const canOfferManualAdd = Boolean(
+    !buyerInfo
+    && buyerNip.length === 10
+    && isValidNipChecksum(buyerNip)
+    && (lookupState === 'not_found' || lookupState === 'service_unavailable')
+    && !lookupBusy,
+  );
 
   return (
     <div className={styles.buyerFieldsWrap}>
@@ -572,7 +835,10 @@ function BuyerFields({
             placeholder="10 cyfr"
             maxLength={10}
             value={buyerNip}
-            onChange={(e) => setBuyerNip(e.target.value.replace(/\D/g, ''))}
+            onChange={(e) => {
+              setShowManualForm(false);
+              setBuyerNip(e.target.value.replace(/\D/g, ''));
+            }}
           />
           {nipError && <span className="form-error">{nipError}</span>}
         </div>
@@ -583,10 +849,49 @@ function BuyerFields({
             type="text"
             readOnly
             value={displayName}
-            placeholder={buyerNip.length === 10 ? 'Pobieranie...' : '—'}
+            placeholder={
+              lookupBusy && buyerNip.length === 10
+                ? 'Pobieranie...'
+                : '—'
+            }
           />
         </div>
       </div>
+      {canOfferManualAdd && !showManualForm && (
+        <div className={styles.manualContractorCta} data-testid="manual-contractor-cta">
+          <p className={styles.manualContractorCtaText}>
+            {lookupState === 'not_found'
+              ? 'Nie znaleziono kontrahenta w REGON.'
+              : 'Usługa REGON jest niedostępna lub zwróciła błąd.'}
+          </p>
+          <div className={styles.manualContractorCtaActions}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setShowManualForm(true)}
+            >
+              Dodaj kontrahenta ręcznie
+            </button>
+            <a
+              className={styles.mfNipLink}
+              href={MF_NIP_SEARCH_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Sprawdź NIP w wyszukiwarce MF
+            </a>
+          </div>
+        </div>
+      )}
+      {showManualForm && (
+        <ManualContractorForm
+          initialNip={buyerNip}
+          onSaved={onManualContractorSaved}
+          onCancel={() => setShowManualForm(false)}
+          busy={manualBusy}
+          setBusy={setManualBusy}
+        />
+      )}
       {showAddressEditor && (
         <div
           className={`${styles.buyerAddressBlock}${addressIncomplete ? ` ${styles.buyerAddressBlockIncomplete}` : ''}`}
@@ -1023,9 +1328,21 @@ function InvoiceFooter({ totals, loading, submitLabel, onCancel }) {
  */
 export default function InvoiceForm({ initial = null, onSubmit, onCancel = null, loading = false }) {
   const isNewInvoice = !initial?.id;
-  const { buyerNip, setBuyerNip, buyerInfo, setBuyerInfo, nipError } = useBuyerLookup(
+  const {
+    buyerNip,
+    setBuyerNip,
+    buyerInfo,
+    setBuyerInfo,
+    nipError,
+    setNipError,
+    lookupState,
+    setLookupState,
+    lookupBusy,
+  } = useBuyerLookup(
     initial?.buyer_snapshot?.nip ?? '',
   );
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [manualBusy, setManualBusy] = useState(false);
   const [buyerAddress, setBuyerAddress] = useState(() => (
     addressFromSource(initial?.buyer_snapshot) || emptyBuyerAddress()
   ));
@@ -1077,6 +1394,16 @@ export default function InvoiceForm({ initial = null, onSubmit, onCancel = null,
     buyerAddress,
   });
   const buyerNameFallback = String(initial?.buyer_snapshot?.name || '');
+
+  const handleManualContractorSaved = useCallback((created) => {
+    setBuyerInfo(created);
+    setBuyerAddress(addressFromSource(created));
+    syncedBuyerIdRef.current = created.id;
+    setShowManualForm(false);
+    setLookupState(null);
+    setNipError('');
+    setError('');
+  }, [setBuyerInfo, setLookupState, setNipError]);
 
   useEffect(() => {
     let focusRequested = false;
@@ -1144,7 +1471,11 @@ export default function InvoiceForm({ initial = null, onSubmit, onCancel = null,
       return;
     }
     if (!buyerInfo?.id) {
-      setError('Najpierw pobierz dane nabywcy po NIP (REGON / baza lokalna)');
+      setError(
+        lookupState === 'not_found' || lookupState === 'service_unavailable'
+          ? 'Dodaj kontrahenta ręcznie albo wybierz istniejącego z bazy IFG'
+          : 'Najpierw pobierz dane nabywcy po NIP (REGON / baza lokalna)',
+      );
       return;
     }
     if (!canBuildAdresL1(buyerAddress)) {
@@ -1244,9 +1575,16 @@ export default function InvoiceForm({ initial = null, onSubmit, onCancel = null,
           buyerNip={buyerNip}
           setBuyerNip={setBuyerNip}
           nipError={nipError}
+          lookupState={lookupState}
+          lookupBusy={lookupBusy}
           buyerInfo={buyerInfo}
           buyerNameFallback={buyerNameFallback}
           buyerAddress={buyerAddress}
+          showManualForm={showManualForm}
+          setShowManualForm={setShowManualForm}
+          onManualContractorSaved={handleManualContractorSaved}
+          manualBusy={manualBusy}
+          setManualBusy={setManualBusy}
           setBuyerAddress={setBuyerAddress}
           addressIncomplete={addressIncomplete}
           addressPreview={addressPreview}
