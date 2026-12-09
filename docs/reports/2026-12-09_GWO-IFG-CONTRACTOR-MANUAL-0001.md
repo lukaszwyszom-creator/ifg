@@ -12,7 +12,7 @@
 
 ## VERDICT
 
-PASS — lokalnie (unit + browser E2E simple/advanced) oraz deploy DS723+ na `5d06088` z health OK. Backend `create_manual` + ochrona MANUAL przed REGON + UI CTA/formularz. **PRODUCTION_VERIFIED** dopiero po akceptacji użytkownika.
+PASS — implementacja w `production` (PR #21), deploy DS723+ na image z `5d06088`, ponowna weryfikacja na **czystym lokalnym buildzie** (`docker-api` `sha256:60c4f89f…`, bez hot-patchy) + uzupełnione E2E (miss / unavailable / REGON hit / cancel / edit simple+advanced / FA3 / PDF). **PRODUCTION_VERIFIED** dopiero po akceptacji użytkownika.
 
 ## BASELINE_REPO_SHA
 
@@ -28,78 +28,96 @@ TAK — `ContractorService.create_manual`, `POST /api/v1/contractors/`, `contrac
 
 ## MANUAL_CONTRACTOR_UI
 
-PASS — po 404 REGON: komunikat „Nie znaleziono kontrahenta w REGON”, przycisk „Dodaj kontrahenta ręcznie”, link MF `https://sprawdznip.podatki.gov.pl/`. Osobny komunikat przy niedostępności REGON (502).
+PASS — po 404 REGON: „Nie znaleziono kontrahenta w REGON”, CTA „Dodaj kontrahenta ręcznie”, link MF `https://sprawdznip.podatki.gov.pl/`.  
+Przy 502/awarii: „Usługa REGON jest niedostępna…” + to samo CTA (dowód clean-build: `14-clean-build-regon-unavailable.png`).
 
 ## NIP_VALIDATION
 
-PASS — normalizacja + długość + suma kontrolna (frontend `nip.js` + backend `_validate_nip_or_raise` + Pydantic schema). Komunikat nie twierdzi o nadaniu NIP przez KAS.
+PASS — normalizacja + długość + suma kontrolna (FE `nip.js` + BE `_validate_nip_or_raise` + Pydantic). Komunikat nie twierdzi o nadaniu NIP przez KAS. Clean-build: NIP `1234567890` → HTTP 422 checksum.
 
 ## DUPLICATE_PROTECTION
 
-PASS — `ConflictError` 409 gdy NIP już istnieje w IFG (API lokalnie: HTTP 409).
+PASS — `ConflictError` 409. Clean-build: ponowne `POST` NIP `8500010000` → 409.
 
 ## LOCAL_CONTRACTOR_REUSE
 
-PASS — po zapisie ręcznym `GET /by-nip/{nip}` zwraca `source=manual` bez REGON (cache fresh dla MANUAL).
+PASS — `GET /by-nip/{nip}` → `source=manual`. Clean-build: `8500010017` po ręcznym zapisie.
 
 ## REGON_OVERWRITE_PROTECTION
 
-PASS — `source=manual` zawsze świeży; przy `force_refresh` REGON nie nadpisuje pól (status `regon_available_manual_kept` / `not_found` bez zmiany name/adresu). Dowód: refresh `8500000007` → nadal `manual` / ta sama nazwa.
+PASS — `source=manual` zawsze świeży; `force_refresh` nie nadpisuje pól. Clean-build: refresh `8500010000` → nadal `manual` / ta sama nazwa (`lookup_last_status=not_found`).
 
 ## NEW_INVOICE_VERIFIED
 
-PASS — browser: Nowa faktura → REGON miss → ręczne dodanie → zapis FV/1/12/2026.
+PASS — clean-build browser: Nowa FV → miss REGON → ręczne dodanie → zapis **FV/2/12/2026** (NIP `8500010017`). Wcześniej także FV/1/12/2026.
 
 ## EDIT_INVOICE_VERIFIED
 
-PASS — Simple + Advanced: Edycja otwiera formularz z nabywcą ręcznym i pozycją `MANUAL-E2E`.
+PASS — Simple + Advanced (Zestawienia): Edycja FV/2 z nabywcą ręcznym i pozycją `CLEAN-E2E pozycja`.
 
 ## FORM_DATA_PRESERVED
 
-PASS — pozycja/cena wpisane przed dodaniem kontrahenta zachowane po zapisie kontrahenta i po reopen/edycji. Anuluj formularza ręcznego nie czyści FV.
+PASS — pozycja/cena przed dodaniem kontrahenta zachowane po zapisie kontrahenta; Anuluj formularza ręcznego nie czyści FV.
 
 ## FA3_XML_VALID
 
-PASS — lokalnie wygenerowany XML FA(3): Podmiot2 NIP `8500000007`, nazwa ręczna, AdresL1 `Testowa 12, 00-001 Warszawa`. Asset: `invoice-FV-1-12-2026-fa3.xml`. Bez transmisji produkcyjnej KSeF.
+PASS — FA(3) z live invoice FV/2/12/2026: Podmiot2 NIP `8500010017`, nazwa `CLEAN Kontrahent Ręczny Sp. z o.o.`, AdresL1 `Czysta 7, 00-002 Warszawa`. Asset: `invoice-FV-2-12-2026-fa3.xml`. Bez TX prod KSeF.
 
 ## PDF_REGRESSION
 
-PASS — `GET /invoices/{id}/pdf` → PDF 1.7, 14661 B (`invoice-FV-1-12-2026.pdf`).
+PASS — `GET /invoices/{id}/pdf` → HTTP 200, PDF 1.7, `Content-Length` 2134125 B (`invoice-FV-2-12-2026-pdf.proof.txt`). Wcześniejszy FV/1: 14661 B.
 
 ## JAVASCRIPT_ERRORS
 
-0 (sesja przeglądarki Cursor — brak pageerror / black screen).
+0 (clean-build sesja Cursor browser — `window.__e2eErrors=[]`; brak black screen / React crash).
 
 ## BROWSER_E2E
 
-PASS — rzeczywiste wpisywanie NIP/pól/pozycji; simple + advanced; cancel; save; reopen; PDF; FA3.
+PASS (clean build, FE `http://127.0.0.1:3012` serwujący `index-BIt8wqmh.js` z CTA):
+
+| Scenariusz | Wynik |
+|---|---|
+| REGON found (`5260001246`) | PASS |
+| REGON miss + CTA + link MF | PASS |
+| REGON unavailable (XHR 502 mock) + CTA | PASS |
+| Nieprawidłowy NIP (checksum) | PASS |
+| Ręczne dodanie + assign do FV | PASS |
+| Anuluj formularza ręcznego | PASS |
+| Zapis FV / reopen / edit simple | PASS |
+| Edit advanced (Zestawienia) | PASS |
+| FA3 + PDF | PASS |
+
+## CLEAN_BUILD_CONFIRMED
+
+PASS — lokalny kontener przebudowany z HEAD (`docker-api:latest` = `sha256:60c4f89f3e9b5439c1ffe3b1521a267960943ede34df07707b196910d4430a7b`), force-recreate `--no-build`; brak hot-patch mounts; `create_manual` z `_validate_nip_or_raise`; frontend `npm run build` → dist ze znacznikami CTA. DS723+ runtime = image z deployu git (nie hot-patch).
 
 ## ACCOUNTING_DATA_UNCHANGED
 
 PASS (read-only po deploy, bez tworzenia danych testowych na prod):
 - `contractors` = 82
 - `invoices` = 284
-- `manual_contractors` (source/status manual) = 0
+- `manual_contractors` = 0
 
 ## FINAL_REPO_SHA
 
-`5d060883652163357153a8a86f95047e3e465a90` (merge PR #21 → `production`)
+Feature merge: `5d060883652163357153a8a86f95047e3e465a90` (PR #21).  
+Docs tip (po raporcie clean-build): _(uzupełnić po merge docs PR)_
 
 ## FINAL_RUNTIME_SHA
 
-`5d060883652163357153a8a86f95047e3e465a90` — DS723+ remote HEAD + `deploy-ds723` zakończony na tym SHA; image `ifg-api:latest` = `sha256:235f43b849e9e07024f7c33ed5662af7e05f23d29e99f4392c98ba5f2e0b78db` (build 2026-12-09 23:37 CET). Kontener zawiera `ContractorService.create_manual` z `_validate_nip_or_raise` + `source=manual`.
+`5d060883652163357153a8a86f95047e3e465a90` — DS723+ image `ifg-api:latest` = `sha256:235f43b849e9e07024f7c33ed5662af7e05f23d29e99f4392c98ba5f2e0b78db` (deploy 2026-12-09). Docs-only tip nie wymaga redeploy app.
 
 ## PRODUCTION_HEALTH
 
-PASS — `guardian prod health`: api/worker/db **healthy**; `GET /health` → `status=ok`, `environment=production`, REGON configured. `guardian deploy check`: branch+commit zgodne (local=DS723=`5d06088`), werdykt **PRODUKCJA ZGODNA Z LOKALNYM KODEM**.
+PASS — `guardian prod health`: api/worker/db **healthy**; `GET /health` → `status=ok`, `environment=production`. `guardian deploy check`: branch+commit zgodne, werdykt **PRODUKCJA ZGODNA Z LOKALNYM KODEM**. Dist prod zawiera „Dodaj kontrahenta ręcznie” + `sprawdznip.podatki`.
 
-Uwaga kosmetyczna: WT DS723 pokazuje `M` na `contractors.py` / `contractor.py` wyłącznie przez CRLF↔LF (diff treściowy pusty poza końcami linii); runtime idzie z obrazu Dockera, nie z tych plików WT.
+Uwaga kosmetyczna: WT DS723 `M` na `contractors.py` / `contractor.py` = CRLF↔LF (bez różnicy treści); runtime z obrazu Dockera.
 
 ## KNOWN_ISSUES
 
-- GDD-0025/0026/0027 nadal OPEN (nie realizowane w tym GWO).
-- Pełna suite pytest ma preexisting failures — deploy z `SKIP_TESTS=1` po GWO-scoped PASS (21 testów) + zgodności z baseline (GDD-0025).
-- Label OCI `ifg.git.commit=unknown` w obrazie — identyfikacja runtime przez remote HEAD + image digest z logu deploy.
+- GDD-0025/0026/0027 nadal OPEN.
+- Pełna suite pytest — preexisting failures; deploy z `SKIP_TESTS=1` po GWO-scoped PASS (GDD-0025).
+- Label OCI `ifg.git.commit=unknown` — identyfikacja przez remote HEAD + image digest.
 
 ## RELEASE STATE
 
@@ -107,7 +125,6 @@ Uwaga kosmetyczna: WT DS723 pokazuje `M` na `contractors.py` / `contractor.py` w
 - [ ] READY_FOR_DEPLOY
 - [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
-
 
 ---
 
@@ -119,19 +136,22 @@ Katalog: `docs/reports/assets/gwo-ifg-contractor-manual-0001/`
 |---|---|
 | `02-regon-miss-cta.png` | Miss REGON + CTA + link MF |
 | `05-manual-form-filled.png` | Formularz ręczny wypełniony |
-| `10-edit-reopen.png` | Edycja simple po zapisie |
+| `10-edit-reopen.png` | Edycja simple |
 | `11-advanced-edit.png` | Edycja advanced |
-| `invoice-FV-1-12-2026.pdf` | PDF lokalny |
-| `invoice-FV-1-12-2026-fa3.xml` | FA(3) lokalny |
+| `12-clean-build-regon-miss-cta.png` | Clean-build miss + CTA |
+| `13-clean-build-edit-simple.png` | Clean-build edit FV/2 |
+| `14-clean-build-regon-unavailable.png` | Clean-build REGON unavailable |
+| `invoice-FV-1-12-2026.pdf` / `-fa3.xml` | Pierwszy E2E |
+| `invoice-FV-2-12-2026-fa3.xml` + `…-pdf.proof.txt` | Clean-build FA3 + PDF proof |
 
 ---
 
 🩷 STATUS KOŃCOWY
 
 ✅ Co działa
-- Ręczne dodanie kontrahenta w kontekście FV (simple/advanced)
-- Walidacja NIP FE+BE, duplikaty 409, reuse lokalny, ochrona przed REGON
-- FA(3) + PDF dla FV z ręcznym nabywcą (lokalnie)
+- Ręczne dodanie kontrahenta w FV (simple/advanced), miss vs outage
+- Walidacja NIP FE+BE, 409, reuse lokalny, ochrona MANUAL przed REGON
+- FA(3)+PDF; czysty lokalny rebuild bez hot-patchy; DS723+ healthy
 
 ⚠️ Znane problemy
 - GDD-0025 (SKIP_TESTS / pełna suite) nadal otwarte
@@ -140,22 +160,21 @@ Katalog: `docs/reports/assets/gwo-ifg-contractor-manual-0001/`
 - Brak (w zakresie GWO)
 
 ### A. Root cause
-API `createManual` istniało, ale UI nie udostępniało CTA/formularza; refresh REGON mógł nadpisać MANUAL; brak checksum na create.
+API `createManual` istniało bez UI CTA/formularza; refresh REGON mógł nadpisać MANUAL; brak checksum na create.
 
 ### B. Zmienione pliki
 - `app/services/contractor_service.py`, `app/schemas/contractor.py`, `app/api/routers/contractors.py`
-- `frontend-react/src/components/invoice/InvoiceForm.jsx` (+ CSS)
-- `frontend-react/src/utils/nip.js` (+ testy)
-- testy unit + raport/assety
+- `frontend-react/src/components/invoice/InvoiceForm.jsx` (+ CSS), `frontend-react/src/utils/nip.js`
+- testy unit + raport/assety (wznawianie: tylko docs/assets)
 
 ### C. Deploy
-Merge PR #21 → `production` (`5d06088`) → `SKIP_TESTS=1 bash scripts/deploy-ds723.sh` exit 0; alembic head; health OK; bez tworzenia danych na prod.
+PR #21 → `5d06088` → DS723+ (image `235f43b8…`). Wznowienie: bez redeploy app (runtime już zawiera feature); docs tip po raporcie clean-build.
 
 ### D. Testy
-Unit/GWO-scoped PASS (contractor manual/fa3/nip + FE); browser E2E PASS; post-deploy: Guardian deploy check + prod health PASS; DB counts read-only.
+Unit 8+6 PASS; clean-build API matrix PASS; browser E2E clean-build PASS (JS errors=0); Guardian deploy/prod health PASS; prod counts 82/284/0.
 
 ### E. Następny krok
-Przegląd UI na produkcji przez użytkownika → akceptacja → nadanie `PRODUCTION_VERIFIED`.
+Akceptacja użytkownika na produkcji → `PRODUCTION_VERIFIED`.
 
 ## Decyzje dla ChatGPT
 
