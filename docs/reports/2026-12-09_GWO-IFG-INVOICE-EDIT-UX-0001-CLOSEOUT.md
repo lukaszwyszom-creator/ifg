@@ -2,7 +2,7 @@
 
 **Data:** 2026-12-09  
 **Zakres:** Zamknięcie GWO + HOTFIX-01 po akceptacji użytkownika na produkcji  
-**Docs PR:** https://github.com/lukaszwyszom-creator/ifg/pull/18 (merge `fe89cf3`)  
+**Docs PR:** https://github.com/lukaszwyszom-creator/ifg/pull/18 (`fe89cf3`), https://github.com/lukaszwyszom-creator/ifg/pull/19 (`cb3680f`)  
 **Runtime:** bez zmian — brak redeploy, brak zmian kodu aplikacji
 
 ---
@@ -19,7 +19,7 @@
 | Runtime SHA | `d5b87116c5bbc407b9b32d82937e254d9e8b3b9a` |
 | App PR feature | #16 → `1b35396` |
 | App PR hotfix | #17 → `d5b8711` |
-| Docs/GDD close | #18 → `fe89cf3` |
+| Docs/GDD close | #18 → `fe89cf3`; finalize #19 → `cb3680f` |
 | Redeploy w tym kroku | **NIE** |
 
 ## LAMUS / GDD (OPEN, nie realizowane)
