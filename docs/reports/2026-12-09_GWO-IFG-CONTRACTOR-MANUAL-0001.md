@@ -12,7 +12,7 @@
 
 ## VERDICT
 
-PASS lokalnie (unit + browser E2E simple/advanced). Backend `create_manual` + ochrona MANUAL przed REGON + UI CTA/formularz. Deploy DS723+ w tym samym GWO.
+PASS — lokalnie (unit + browser E2E simple/advanced) oraz deploy DS723+ na `5d06088` z health OK. Backend `create_manual` + ochrona MANUAL przed REGON + UI CTA/formularz. **PRODUCTION_VERIFIED** dopiero po akceptacji użytkownika.
 
 ## BASELINE_REPO_SHA
 
@@ -76,24 +76,30 @@ PASS — rzeczywiste wpisywanie NIP/pól/pozycji; simple + advanced; cancel; sav
 
 ## ACCOUNTING_DATA_UNCHANGED
 
-N/A dla lokalnego E2E. Po deploy DS723+: read-only counts (bez tworzenia FV/kontrahentów na prod).
+PASS (read-only po deploy, bez tworzenia danych testowych na prod):
+- `contractors` = 82
+- `invoices` = 284
+- `manual_contractors` (source/status manual) = 0
 
 ## FINAL_REPO_SHA
 
-_(uzupełnić po merge)_
+`5d060883652163357153a8a86f95047e3e465a90` (merge PR #21 → `production`)
 
 ## FINAL_RUNTIME_SHA
 
-_(uzupełnić po deploy)_
+`5d060883652163357153a8a86f95047e3e465a90` — DS723+ remote HEAD + `deploy-ds723` zakończony na tym SHA; image `ifg-api:latest` = `sha256:235f43b849e9e07024f7c33ed5662af7e05f23d29e99f4392c98ba5f2e0b78db` (build 2026-12-09 23:37 CET). Kontener zawiera `ContractorService.create_manual` z `_validate_nip_or_raise` + `source=manual`.
 
 ## PRODUCTION_HEALTH
 
-_(uzupełnić po deploy)_
+PASS — `guardian prod health`: api/worker/db **healthy**; `GET /health` → `status=ok`, `environment=production`, REGON configured. `guardian deploy check`: branch+commit zgodne (local=DS723=`5d06088`), werdykt **PRODUKCJA ZGODNA Z LOKALNYM KODEM**.
+
+Uwaga kosmetyczna: WT DS723 pokazuje `M` na `contractors.py` / `contractor.py` wyłącznie przez CRLF↔LF (diff treściowy pusty poza końcami linii); runtime idzie z obrazu Dockera, nie z tych plików WT.
 
 ## KNOWN_ISSUES
 
 - GDD-0025/0026/0027 nadal OPEN (nie realizowane w tym GWO).
-- Pełna suite pytest ma preexisting failures — deploy tylko po GWO-scoped PASS + dokumentacji baseline (GDD-0025).
+- Pełna suite pytest ma preexisting failures — deploy z `SKIP_TESTS=1` po GWO-scoped PASS (21 testów) + zgodności z baseline (GDD-0025).
+- Label OCI `ifg.git.commit=unknown` w obrazie — identyfikacja runtime przez remote HEAD + image digest z logu deploy.
 
 ## RELEASE STATE
 
@@ -101,6 +107,7 @@ _(uzupełnić po deploy)_
 - [ ] READY_FOR_DEPLOY
 - [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
+
 
 ---
 
@@ -142,13 +149,13 @@ API `createManual` istniało, ale UI nie udostępniało CTA/formularza; refresh 
 - testy unit + raport/assety
 
 ### C. Deploy
-Merge → production → deploy-ds723 (bez tworzenia danych na prod).
+Merge PR #21 → `production` (`5d06088`) → `SKIP_TESTS=1 bash scripts/deploy-ds723.sh` exit 0; alembic head; health OK; bez tworzenia danych na prod.
 
 ### D. Testy
-Unit 14 PASS (contractor manual/fa3/nip validation); frontend node tests PASS; browser E2E PASS.
+Unit/GWO-scoped PASS (contractor manual/fa3/nip + FE); browser E2E PASS; post-deploy: Guardian deploy check + prod health PASS; DB counts read-only.
 
 ### E. Następny krok
-Akceptacja użytkownika na produkcji → PRODUCTION_VERIFIED.
+Przegląd UI na produkcji przez użytkownika → akceptacja → nadanie `PRODUCTION_VERIFIED`.
 
 ## Decyzje dla ChatGPT
 
