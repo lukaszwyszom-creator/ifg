@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { paymentsApi } from '../../api/payments';
 import { invoicesApi } from '../../api/invoices';
 import DashboardSummary from '../../components/dashboard/DashboardSummary';
 import VATSummary from '../../components/dashboard/VATSummary';
 import TransmissionTable from '../../components/dashboard/TransmissionTable';
+import InvoiceForm from '../../components/invoice/InvoiceForm';
 import InvoiceList from '../../components/invoice/InvoiceList';
 import Filters from '../../components/common/Filters';
 import { formatCurrencyPLN } from '../../utils/amountFormatting';
@@ -32,9 +33,59 @@ export default function AdvancedDashboard() {
   const [openLoading, setOpenLoading] = useState(false);
   const [openError, setOpenError] = useState('');
   const [openLoaded, setOpenLoaded] = useState(false);
+  const [activeInvoice, setActiveInvoice] = useState(null);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editLoadError, setEditLoadError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [listRefreshKey, setListRefreshKey] = useState(0);
+  const openInvoiceRequestRef = useRef(0);
   const filters = useAppStore((s) => s.filters);
   const setFilters = useAppStore((s) => s.setFilters);
   const resetFilters = useAppStore((s) => s.resetFilters);
+  const refreshAllInvoicePools = useAppStore((s) => s.refreshAllInvoicePools);
+
+  const handleCloseEdit = useCallback(() => {
+    openInvoiceRequestRef.current += 1;
+    setEditLoading(false);
+    setEditLoadError('');
+    setActiveInvoice(null);
+  }, []);
+
+  const handleOpenInvoice = useCallback(async (invoice, mode) => {
+    if (mode !== 'edit') return;
+    const requestId = ++openInvoiceRequestRef.current;
+    setEditLoadError('');
+    setActiveInvoice(null);
+    setEditLoading(true);
+    try {
+      const full = await invoicesApi.getById(invoice.id);
+      if (requestId !== openInvoiceRequestRef.current) return;
+      setActiveInvoice(full);
+    } catch {
+      if (requestId !== openInvoiceRequestRef.current) return;
+      setActiveInvoice(null);
+      setEditLoadError(
+        'Nie udało się pobrać pełnych danych faktury. Edycja została zablokowana.',
+      );
+    } finally {
+      if (requestId === openInvoiceRequestRef.current) {
+        setEditLoading(false);
+      }
+    }
+  }, []);
+
+  const handleUpdateInvoice = async (payload) => {
+    if (!activeInvoice) return;
+    setSaving(true);
+    try {
+      await invoicesApi.update(activeInvoice.id, payload);
+      await refreshAllInvoicePools({ force: true });
+      setActiveInvoice(null);
+      setListRefreshKey((k) => k + 1);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (tab !== 'settlements') return;
@@ -178,7 +229,44 @@ export default function AdvancedDashboard() {
       {/* Zawartość */}
       <div className={styles.panel}>
         {tab === 'invoices' && (
-          <InvoiceList filters={filters} direction="sale" showKsefStatus={false} />
+          <>
+            {editLoadError && (
+              <div className="alert alert-error" style={{ margin: '12px 12px 0' }}>
+                {editLoadError}
+              </div>
+            )}
+            {editLoading && (
+              <div className={styles.editPanel}>
+                <div className={styles.editPanelHeader}>Ładowanie faktury...</div>
+              </div>
+            )}
+            {!!activeInvoice && !editLoading && (
+              <div className={styles.editPanel}>
+                <div className={styles.editPanelHeader}>
+                  <span>
+                    {`Edycja faktury ${activeInvoice.number_local || ''}`.trim()}
+                  </span>
+                  <button type="button" className="btn btn-ghost" onClick={handleCloseEdit}>
+                    Anuluj
+                  </button>
+                </div>
+                <InvoiceForm
+                  key={`${activeInvoice.id}-${activeInvoice.updated_at ?? ''}-${activeInvoice.form_paid_amount ?? ''}`}
+                  initial={activeInvoice}
+                  onSubmit={handleUpdateInvoice}
+                  onCancel={handleCloseEdit}
+                  loading={saving}
+                />
+              </div>
+            )}
+            <InvoiceList
+              key={listRefreshKey}
+              filters={filters}
+              direction="sale"
+              showKsefStatus={false}
+              onOpenInvoice={handleOpenInvoice}
+            />
+          </>
         )}
 
         {tab === 'purchase' && (

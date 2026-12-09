@@ -282,6 +282,22 @@
   background-color: rgba(220, 53, 69, 0.06);
 }
 
+.editPanel {
+  padding: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.editPanelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
 @media (max-width: 960px) {
   .settlementsPanelSticky {
     top: 8px;

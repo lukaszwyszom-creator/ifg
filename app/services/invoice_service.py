@@ -229,7 +229,11 @@ class InvoiceService:
         if invoice is None:
             raise NotFoundError(f"Nie znaleziono faktury {invoice_id}.")
 
-        # Sprawdzenie edytowalności na podstawie statusu
+        direction = (invoice.direction or "sale").strip().lower()
+        if direction != "sale":
+            raise InvalidInvoiceError("Faktur zakupowych nie można edytować.")
+
+        # Sprawdzenie edytowalności na podstawie statusu (po locku — race z KSeF)
         if not self.is_invoice_editable(invoice.status):
             status_label = {
                 InvoiceStatus.SENDING: "Analiza",
@@ -238,6 +242,9 @@ class InvoiceService:
             raise InvalidStatusTransitionError(
                 f"Faktura w statusie '{status_label}' nie może być edytowana."
             )
+
+        preserved_number_local = (invoice.number_local or "").strip() or None
+        preserved_status = invoice.status
 
         buyer_id: UUID | None = data.get("buyer_id")
         if buyer_id is None:
@@ -264,20 +271,26 @@ class InvoiceService:
                 "Data sprzedaży nie może być późniejsza niż data wystawienia."
             )
 
-        buyer_snapshot = self._resolve_buyer_snapshot(buyer_id)
-        direction = (invoice.direction or "sale").strip().lower()
-        company_snapshot = self._build_company_snapshot()
-        if direction == "sale":
-            self._validate_company_snapshot(company_snapshot)
+        if preserved_number_local and not InvoiceNumberPolicy.is_consistent_with_issue_date(
+            preserved_number_local, issue_date
+        ):
+            parsed = InvoiceNumberPolicy.parse(preserved_number_local)
+            assert parsed is not None
+            _seq, num_month, num_year = parsed
+            raise InvalidInvoiceError(
+                "Zmiana daty wystawienia jest niespójna z numerem faktury "
+                f"{preserved_number_local} (wymagany miesiąc/rok "
+                f"{num_month:02d}/{num_year}). "
+                "Automatyczna renumeracja nie jest dostępna — pozostaw datę "
+                "w tym samym miesiącu i roku co numer faktury."
+            )
 
-        if direction == "sale":
-            invoice.buyer_snapshot = buyer_snapshot
-            invoice.seller_snapshot = company_snapshot
-        elif direction == "purchase":
-            invoice.seller_snapshot = buyer_snapshot
-            invoice.buyer_snapshot = company_snapshot
-        else:
-            raise InvalidInvoiceError("Pole 'direction' musi mieć wartość: sale albo purchase.")
+        buyer_snapshot = self._resolve_buyer_snapshot(buyer_id)
+        company_snapshot = self._build_company_snapshot()
+        self._validate_company_snapshot(company_snapshot)
+
+        invoice.buyer_snapshot = buyer_snapshot
+        invoice.seller_snapshot = company_snapshot
 
         items = InvoiceTotalsCalculator.build_items(raw_items)
         total_net, total_vat, total_gross = InvoiceTotalsCalculator.calculate_totals(items)
@@ -289,27 +302,28 @@ class InvoiceService:
             invoice.due_date = data.get("due_date")
         if "payment_method" in data:
             invoice.payment_method = self._normalize_payment_method(
-                data.get("payment_method"), required=direction == "sale"
+                data.get("payment_method"), required=True
             )
 
-        if direction == "sale":
-            self._validate_due_date(issue_date, invoice.due_date, required=True)
-            if invoice.payment_method is None:
-                raise InvalidInvoiceError("Sposób płatności jest wymagany.")
+        self._validate_due_date(issue_date, invoice.due_date, required=True)
+        if invoice.payment_method is None:
+            raise InvalidInvoiceError("Sposób płatności jest wymagany.")
 
         invoice.currency = data.get("currency", invoice.currency)
         invoice.items = items
         invoice.total_net = total_net
         invoice.total_vat = total_vat
         invoice.total_gross = total_gross
+        # Zachowaj numer i status — update nigdy ich nie zmienia.
+        invoice.number_local = preserved_number_local
+        invoice.status = preserved_status
         invoice.updated_at = datetime.now(UTC)
 
         updated = self.invoice_repository.update(invoice_id, invoice)
         self.session.flush()
 
         if (
-            direction == "sale"
-            and updated.status == InvoiceStatus.READY_FOR_SUBMISSION
+            updated.status == InvoiceStatus.READY_FOR_SUBMISSION
             and not (updated.number_local or "").strip()
         ):
             updated = self.ensure_number_local(invoice_id, updated, actor)

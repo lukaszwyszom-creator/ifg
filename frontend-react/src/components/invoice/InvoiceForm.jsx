@@ -969,7 +969,7 @@ function ItemsSection({
   );
 }
 
-function InvoiceFooter({ totals, loading }) {
+function InvoiceFooter({ totals, loading, submitLabel, onCancel }) {
   return (
     <div className={styles.footer}>
       <div className={styles.totals}>
@@ -977,10 +977,22 @@ function InvoiceFooter({ totals, loading }) {
         <span>VAT: <strong>{totals.totalVat.toFixed(2)} {INVOICE_CURRENCY}</strong></span>
         <span>Brutto: <strong>{totals.totalGross.toFixed(2)} {INVOICE_CURRENCY}</strong></span>
       </div>
-      <button type="submit" className="btn btn-primary" disabled={loading}>
-        {loading ? <span className="spinner" /> : null}
-        Zapisz fakturę
-      </button>
+      <div className={styles.footerActions}>
+        {onCancel && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={onCancel}
+            disabled={loading}
+          >
+            Anuluj
+          </button>
+        )}
+        <button type="submit" className="btn btn-primary" disabled={loading}>
+          {loading ? <span className="spinner" /> : null}
+          {submitLabel}
+        </button>
+      </div>
     </div>
   );
 }
@@ -988,9 +1000,10 @@ function InvoiceFooter({ totals, loading }) {
 /**
  * @param {object|null} initial   - wypełnij przy edycji
  * @param {Function}    onSubmit  - (formData) => Promise
+ * @param {Function}    [onCancel] - rezygnacja z edycji bez zapisu
  * @param {bool}        loading
  */
-export default function InvoiceForm({ initial = null, onSubmit, loading = false }) {
+export default function InvoiceForm({ initial = null, onSubmit, onCancel = null, loading = false }) {
   const isNewInvoice = !initial?.id;
   const { buyerNip, setBuyerNip, buyerInfo, setBuyerInfo, nipError } = useBuyerLookup(
     initial?.buyer_snapshot?.nip ?? '',
@@ -1257,7 +1270,12 @@ export default function InvoiceForm({ initial = null, onSubmit, loading = false 
           totalGross={totals.totalGross}
         />
 
-        <InvoiceFooter totals={totals} loading={loading} />
+        <InvoiceFooter
+          totals={totals}
+          loading={loading}
+          submitLabel={isNewInvoice ? 'Zapisz fakturę' : 'Zapisz zmiany'}
+          onCancel={isNewInvoice ? null : onCancel}
+        />
       </div>
     </form>
   );
