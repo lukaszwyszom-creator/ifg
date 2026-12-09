@@ -112,14 +112,14 @@ Mechanizm edycji (InvoiceForm + PUT `/invoices/{id}` + `is_invoice_editable`) ju
 ## PRODUCTION_HEALTH
 
 ```
-HEAD=1b353960bfb3ca435d24f36e03e9a2b1a9e79105
+HEAD=d5b87116c5bbc407b9b32d82937e254d9e8b3b9a
 api/worker/db = healthy
 GET /health = ok (environment=production)
 GET /ui/ = 200
-dist zawiera marker „Edycja” (bundle index-DUnHd6qe.js)
+dist HOTFIX-01 (bundle index-CzdbbqxV.js) + akceptacja użytkownika 2026-12-09
 ```
 
-Publiczny UI (`https://ifg.ikonastudio.pl/ui/`) za Cloudflare Access — automatyczny login niemożliwy bez OTP operatora. Weryfikacja UI: smoke izolowany na tym samym kodzie/frontencie co dist wdrożony na DS723+.
+Publiczny UI (`https://ifg.ikonastudio.pl/ui/`) za Cloudflare Access. Pełna weryfikacja edycji: potwierdzenie użytkownika na produkcji (2026-12-09).
 
 ---
 
@@ -136,17 +136,6 @@ Katalog: `/Volumes/WorkspaceSSD/projects/ifg_standalone/docs/reports/assets/gwo-
 | `full-page.png` | Widok zbiorczy |
 | `01-ready-accepted-purchase.png` | Dodatkowy ujęcie z sesji Cursor browser |
 | `02-edit-form-header.png` | Dodatkowy ujęcie formularza |
-
----
-
-## RELEASE STATE
-
-- [ ] LOCAL_REVIEW_REQUIRED
-- [ ] READY_FOR_DEPLOY
-- [x] DEPLOYED_TO_DS723
-- [ ] PRODUCTION_VERIFIED
-
-`PRODUCTION_VERIFIED` częściowe: health + SHA + counts + dist PASS; pełna weryfikacja UI za Cloudflare Access wymaga ręcznego logowania operatora (bez edycji faktur produkcyjnych).
 
 ---
 
