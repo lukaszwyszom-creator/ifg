@@ -215,20 +215,29 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   const counts = summary.counts || {};
   const totals = summary.totals || {};
 
+  const dialogWidthClass =
+    step === 2 ? styles.dialogWide : step === 3 ? styles.dialogSummary : styles.dialogCompact;
+
   return (
-    <div className={styles.overlay} role="dialog" aria-modal="true">
-      <div className={styles.panel}>
-        <div className={styles.header}>
-          <div>
+    <div className={styles.backdrop} role="presentation" onClick={onClose}>
+      <div
+        className={`${styles.dialog} ${dialogWidthClass}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Faktury seryjne"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className={styles.header}>
+          <div className={styles.titleBlock}>
             <h2 className={styles.title}>Faktury seryjne</h2>
             <p className={styles.subtitle}>
               Excel → walidacja → zapis w IFG. Bez automatycznej wysyłki do KSeF.
             </p>
           </div>
-          <button type="button" className="btn" onClick={onClose}>
-            Zamknij
+          <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Zamknij">
+            ✕
           </button>
-        </div>
+        </header>
 
         <div className={styles.steps}>
           <span className={`${styles.step} ${step === 1 ? styles.stepActive : ''}`}>1. Konfiguracja</span>
@@ -236,100 +245,102 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
           <span className={`${styles.step} ${step === 3 ? styles.stepActive : ''}`}>3. Zatwierdzenie</span>
         </div>
 
-        {error && <div className={styles.error}>{error}</div>}
-        {info && <div className={styles.warn}>{info}</div>}
+        <div className={styles.body}>
+          {error && <div className={styles.error} role="alert">{error}</div>}
+          {info && <div className={styles.warn}>{info}</div>}
 
-        {step === 1 && (
-          <>
-            <div className={styles.grid}>
-              <div className={styles.field}>
-                <label>Towar z kartoteki</label>
-                <select value={itemId} onChange={(e) => setItemId(e.target.value)}>
-                  <option value="">— wybierz —</option>
-                  {catalog.map((it) => (
-                    <option key={it.id} value={it.id}>
-                      {it.name} ({it.unit || 'szt'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className={styles.field}>
-                <label>Jednostka</label>
-                <input value={unit} onChange={(e) => setUnit(e.target.value)} />
-              </div>
-              <div className={styles.field}>
-                <label>Cena jednostkowa (wspólna)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={unitPrice}
-                  onChange={(e) => setUnitPrice(e.target.value)}
-                />
-              </div>
-              <div className={styles.field}>
-                <label>Tryb NETTO/BRUTTO</label>
-                <select value={priceMode} onChange={(e) => setPriceMode(e.target.value)}>
-                  <option value="gross">BRUTTO</option>
-                  <option value="net">NETTO</option>
-                </select>
-              </div>
-              <div className={styles.field}>
-                <label>Stawka VAT %</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={vatRate}
-                  onChange={(e) => setVatRate(e.target.value)}
-                />
-              </div>
-              <div className={styles.field}>
-                <label>Data wystawienia</label>
-                <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} />
-              </div>
-              <div className={styles.field}>
-                <label>Data sprzedaży</label>
-                <input type="date" value={saleDate} onChange={(e) => setSaleDate(e.target.value)} />
-              </div>
-              <div className={styles.field}>
-                <label>Plik XLS / XLSX</label>
-                <input
-                  type="file"
-                  accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                  onChange={(e) => onPickFile(e.target.files?.[0] || null)}
-                />
-              </div>
-              {sheets.length > 1 && (
-                <div className={styles.field}>
-                  <label>Arkusz</label>
-                  <select value={sheetName} onChange={(e) => setSheetName(e.target.value)}>
+          {step === 1 && (
+            <>
+              <div className={styles.grid}>
+                <label className={styles.field}>
+                  <span>Towar z kartoteki</span>
+                  <select value={itemId} onChange={(e) => setItemId(e.target.value)}>
                     <option value="">— wybierz —</option>
-                    {sheets.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
+                    {catalog.map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.name} ({it.unit || 'szt'})
                       </option>
                     ))}
                   </select>
-                </div>
-              )}
-            </div>
+                </label>
+                <label className={styles.field}>
+                  <span>Jednostka</span>
+                  <input value={unit} onChange={(e) => setUnit(e.target.value)} />
+                </label>
+                <label className={styles.field}>
+                  <span>Cena jednostkowa (wspólna)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={unitPrice}
+                    onChange={(e) => setUnitPrice(e.target.value)}
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span>Tryb NETTO/BRUTTO</span>
+                  <select value={priceMode} onChange={(e) => setPriceMode(e.target.value)}>
+                    <option value="gross">BRUTTO</option>
+                    <option value="net">NETTO</option>
+                  </select>
+                </label>
+                <label className={styles.field}>
+                  <span>Stawka VAT %</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={vatRate}
+                    onChange={(e) => setVatRate(e.target.value)}
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span>Data wystawienia</span>
+                  <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} />
+                </label>
+                <label className={styles.field}>
+                  <span>Data sprzedaży</span>
+                  <input type="date" value={saleDate} onChange={(e) => setSaleDate(e.target.value)} />
+                </label>
+                <label className={styles.field}>
+                  <span>Plik XLS / XLSX</span>
+                  <input
+                    type="file"
+                    accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    onChange={(e) => onPickFile(e.target.files?.[0] || null)}
+                  />
+                </label>
+                {sheets.length > 1 && (
+                  <label className={styles.field}>
+                    <span>Arkusz</span>
+                    <select value={sheetName} onChange={(e) => setSheetName(e.target.value)}>
+                      <option value="">— wybierz —</option>
+                      {sheets.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
 
-            <div>
-              <h3 style={{ margin: '8px 0' }}>Historia serii</h3>
+              <h3 className={styles.sectionTitle}>Historia serii</h3>
               <div className={styles.historyList}>
-                {history.length === 0 && <div className={styles.subtitle}>Brak wcześniejszych serii.</div>}
+                {history.length === 0 && (
+                  <div className={styles.subtitle}>Brak wcześniejszych serii.</div>
+                )}
                 {history.map((h) => (
                   <div key={h.id} className={styles.historyItem}>
                     <div>
-                      <strong>{h.public_id}</strong> · {h.status} · {h.filename}
-                      <div className={styles.subtitle}>
-                        faktur: {h.invoice_count || 0}
+                      <strong>{h.public_id}</strong>
+                      <div className={styles.historyMeta}>
+                        {h.status} · {h.filename} · faktur: {h.invoice_count || 0}
                       </div>
                     </div>
-                    <div className={styles.actionsRight}>
+                    <div className={styles.footerRight}>
                       {h.status === 'committed' && (
                         <button
                           type="button"
-                          className="btn"
+                          className={styles.secondaryBtn}
                           onClick={() => openSeriesPdf(h.public_id).catch((e) => setError(errMessage(e)))}
                         >
                           Zestawienie PDF
@@ -338,7 +349,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                       {(h.status === 'draft' || h.status === 'ready') && (
                         <button
                           type="button"
-                          className="btn"
+                          className={styles.secondaryBtn}
                           onClick={async () => {
                             const b = await invoiceBatchesApi.get(h.id);
                             setBatch(b);
@@ -352,279 +363,320 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   </div>
                 ))}
               </div>
-            </div>
+            </>
+          )}
 
-            <div className={styles.actions}>
-              <button type="button" className="btn" onClick={onClose}>
-                Anuluj
-              </button>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={goValidate}>
-                {busy ? 'Analiza…' : 'Dalej — walidacja'}
-              </button>
-            </div>
-          </>
-        )}
+          {step === 2 && batch && (
+            <>
+              <div className={styles.summaryBox}>
+                <div className={styles.summaryItem}>
+                  Wszystkie
+                  <strong>{counts.total ?? batch.rows?.length ?? 0}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Gotowe
+                  <strong>{counts.ready ?? 0}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Do poprawy
+                  <strong>
+                    {(counts.needs_input || 0) +
+                      (counts.amount_mismatch || 0) +
+                      (counts.potential_duplicate || 0) +
+                      (counts.error || 0)}
+                  </strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Pominięte
+                  <strong>{counts.skipped ?? 0}</strong>
+                </div>
+              </div>
 
-        {step === 2 && batch && (
-          <>
-            <div className={styles.summaryBox}>
-              <div className={styles.summaryItem}>
-                Wszystkie
-                <strong>{counts.total ?? batch.rows?.length ?? 0}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Gotowe
-                <strong>{counts.ready ?? 0}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Do poprawy
-                <strong>
-                  {(counts.needs_input || 0) +
-                    (counts.amount_mismatch || 0) +
-                    (counts.potential_duplicate || 0) +
-                    (counts.error || 0)}
-                </strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Pominięte
-                <strong>{counts.skipped ?? 0}</strong>
-              </div>
-            </div>
-
-            <div className={styles.tableWrap}>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th />
-                    <th>#</th>
-                    <th>Miejscowość</th>
-                    <th>Kontrahent</th>
-                    <th>NIP</th>
-                    <th>Ilość</th>
-                    <th>Brutto Excel</th>
-                    <th>Brutto IFG</th>
-                    <th>Płatność</th>
-                    <th>Wpłata</th>
-                    <th>Termin</th>
-                    <th>Status</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {(batch.rows || []).map((row) => (
-                    <tr key={row.id}>
-                      <td>
-                        {row.status !== 'skipped' && (
+              <div className={styles.tableWrap}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      <th />
+                      <th>#</th>
+                      <th>Miejscowość</th>
+                      <th>Kontrahent</th>
+                      <th>NIP</th>
+                      <th>Ilość</th>
+                      <th>Brutto Excel</th>
+                      <th>Brutto IFG</th>
+                      <th>Płatność</th>
+                      <th>Wpłata</th>
+                      <th>Termin</th>
+                      <th>Status</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(batch.rows || []).map((row) => (
+                      <tr key={row.id}>
+                        <td>
+                          {row.status !== 'skipped' && (
+                            <input
+                              type="checkbox"
+                              checked={selected.has(row.id)}
+                              onChange={(e) => {
+                                const next = new Set(selected);
+                                if (e.target.checked) next.add(row.id);
+                                else next.delete(row.id);
+                                setSelected(next);
+                              }}
+                            />
+                          )}
+                        </td>
+                        <td>{row.source_row_number}</td>
+                        <td>
                           <input
-                            type="checkbox"
-                            checked={selected.has(row.id)}
-                            onChange={(e) => {
-                              const next = new Set(selected);
-                              if (e.target.checked) next.add(row.id);
-                              else next.delete(row.id);
-                              setSelected(next);
+                            defaultValue={row.locality || ''}
+                            onBlur={(e) => {
+                              if (e.target.value !== (row.locality || '')) {
+                                patchRow(row.id, { locality: e.target.value });
+                              }
                             }}
                           />
-                        )}
-                      </td>
-                      <td>{row.source_row_number}</td>
-                      <td>
-                        <input
-                          defaultValue={row.locality || ''}
-                          onBlur={(e) => {
-                            if (e.target.value !== (row.locality || '')) {
-                              patchRow(row.id, { locality: e.target.value });
-                            }
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          defaultValue={row.contractor_name || ''}
-                          onBlur={(e) => {
-                            if (e.target.value !== (row.contractor_name || '')) {
-                              patchRow(row.id, { contractor_name: e.target.value });
-                            }
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          defaultValue={row.nip || ''}
-                          onBlur={(e) => {
-                            if (e.target.value !== (row.nip || '')) {
-                              patchRow(row.id, { nip: e.target.value });
-                            }
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          defaultValue={row.quantity ?? ''}
-                          onBlur={(e) => {
-                            const v = e.target.value;
-                            if (String(v) !== String(row.quantity ?? '')) {
-                              patchRow(row.id, { quantity: v === '' ? null : v });
-                            }
-                          }}
-                        />
-                      </td>
-                      <td>{row.excel_gross ?? '—'}</td>
-                      <td>{row.computed_gross ?? '—'}</td>
-                      <td>
-                        <select
-                          defaultValue={row.payment_method || ''}
-                          onChange={(e) => patchRow(row.id, { payment_method: e.target.value || null })}
-                        >
-                          <option value="">—</option>
-                          <option value="cash">gotówka</option>
-                          <option value="transfer">przelew</option>
-                        </select>
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          step="0.01"
-                          defaultValue={row.amount_paid ?? 0}
-                          onBlur={(e) => {
-                            if (String(e.target.value) !== String(row.amount_paid ?? 0)) {
-                              patchRow(row.id, { amount_paid: e.target.value });
-                            }
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="date"
-                          defaultValue={row.due_date || ''}
-                          onChange={(e) => patchRow(row.id, { due_date: e.target.value || null })}
-                        />
-                      </td>
-                      <td className={STATUS_CLASS[row.status] || ''}>
-                        {STATUS_LABEL[row.status] || row.status}
-                        {row.validation_messages?.length > 0 && (
-                          <div className={styles.subtitle}>{row.validation_messages[0]}</div>
-                        )}
-                      </td>
-                      <td>
-                        {row.status === 'potential_duplicate' && (
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() =>
-                              invoiceBatchesApi
-                                .acknowledgeDuplicate(batch.id, row.id)
-                                .then(refreshBatch)
-                                .catch((e) => setError(errMessage(e)))
+                        </td>
+                        <td>
+                          <input
+                            defaultValue={row.contractor_name || ''}
+                            onBlur={(e) => {
+                              if (e.target.value !== (row.contractor_name || '')) {
+                                patchRow(row.id, { contractor_name: e.target.value });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            defaultValue={row.nip || ''}
+                            onBlur={(e) => {
+                              if (e.target.value !== (row.nip || '')) {
+                                patchRow(row.id, { nip: e.target.value });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            defaultValue={row.quantity ?? ''}
+                            onBlur={(e) => {
+                              const v = e.target.value;
+                              if (String(v) !== String(row.quantity ?? '')) {
+                                patchRow(row.id, { quantity: v === '' ? null : v });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td>{row.excel_gross ?? '—'}</td>
+                        <td>{row.computed_gross ?? '—'}</td>
+                        <td>
+                          <select
+                            defaultValue={row.payment_method || ''}
+                            onChange={(e) =>
+                              patchRow(row.id, { payment_method: e.target.value || null })
                             }
                           >
-                            Akceptuj
-                          </button>
-                        )}
-                        {row.status !== 'skipped' && (
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => patchRow(row.id, { included: !row.included })}
-                          >
-                            {row.included ? 'Wyłącz' : 'Włącz'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className={styles.actions}>
-              <div className={styles.actionsRight}>
-                <button type="button" className="btn" onClick={() => setStep(1)} disabled={busy}>
-                  Wstecz
-                </button>
-                <button type="button" className="btn" onClick={mergeSelected} disabled={busy}>
-                  Połącz zaznaczone
-                </button>
+                            <option value="">—</option>
+                            <option value="cash">gotówka</option>
+                            <option value="transfer">przelew</option>
+                          </select>
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            step="0.01"
+                            defaultValue={row.amount_paid ?? 0}
+                            onBlur={(e) => {
+                              if (String(e.target.value) !== String(row.amount_paid ?? 0)) {
+                                patchRow(row.id, { amount_paid: e.target.value });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="date"
+                            defaultValue={row.due_date || ''}
+                            onChange={(e) =>
+                              patchRow(row.id, { due_date: e.target.value || null })
+                            }
+                          />
+                        </td>
+                        <td className={STATUS_CLASS[row.status] || ''}>
+                          {STATUS_LABEL[row.status] || row.status}
+                          {row.validation_messages?.length > 0 && (
+                            <div className={styles.subtitle}>{row.validation_messages[0]}</div>
+                          )}
+                        </td>
+                        <td>
+                          {row.status === 'potential_duplicate' && (
+                            <button
+                              type="button"
+                              className={styles.rowAction}
+                              onClick={() =>
+                                invoiceBatchesApi
+                                  .acknowledgeDuplicate(batch.id, row.id)
+                                  .then(refreshBatch)
+                                  .catch((e) => setError(errMessage(e)))
+                              }
+                            >
+                              Akceptuj
+                            </button>
+                          )}
+                          {row.status !== 'skipped' && (
+                            <button
+                              type="button"
+                              className={styles.rowAction}
+                              onClick={() => patchRow(row.id, { included: !row.included })}
+                            >
+                              {row.included ? 'Wyłącz' : 'Włącz'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy}
-                onClick={() => setStep(3)}
-              >
-                Dalej — podsumowanie
+            </>
+          )}
+
+          {step === 3 && batch && (
+            <>
+              <div className={styles.warn}>
+                Faktury zostaną zapisane w IFG ze statusem READY_FOR_SUBMISSION.
+                <strong> Nie będą wysłane do KSeF.</strong>
+              </div>
+              <div className={styles.summaryBox}>
+                <div className={styles.summaryItem}>
+                  Faktury (szacunek)
+                  <strong>{summary.invoice_estimate ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Ilość
+                  <strong>{totals.quantity ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Netto
+                  <strong>{totals.net ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  VAT
+                  <strong>{totals.vat ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Brutto
+                  <strong>{totals.gross ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Wpłaty
+                  <strong>{totals.amount_paid ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Pozostało
+                  <strong>{totals.remaining ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Pominięte
+                  <strong>{counts.skipped ?? 0}</strong>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <footer className={styles.footer}>
+          {step === 1 && (
+            <>
+              <button type="button" className={styles.cancelBtn} onClick={onClose}>
+                Anuluj
               </button>
-            </div>
-          </>
-        )}
-
-        {step === 3 && batch && (
-          <>
-            <div className={styles.warn}>
-              Faktury zostaną zapisane w IFG ze statusem READY_FOR_SUBMISSION.
-              <strong> Nie będą wysłane do KSeF.</strong>
-            </div>
-            <div className={styles.summaryBox}>
-              <div className={styles.summaryItem}>
-                Faktury (szacunek)
-                <strong>{summary.invoice_estimate ?? '—'}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Ilość
-                <strong>{totals.quantity ?? '—'}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Netto
-                <strong>{totals.net ?? '—'}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                VAT
-                <strong>{totals.vat ?? '—'}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Brutto
-                <strong>{totals.gross ?? '—'}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Wpłaty
-                <strong>{totals.amount_paid ?? '—'}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Pozostało
-                <strong>{totals.remaining ?? '—'}</strong>
-              </div>
-              <div className={styles.summaryItem}>
-                Pominięte
-                <strong>{counts.skipped ?? 0}</strong>
-              </div>
-            </div>
-
-            {batch.status === 'committed' ? (
-              <div className={styles.actions}>
+              <div className={styles.footerRight}>
                 <button
                   type="button"
-                  className="btn"
+                  className={styles.primaryBtn}
+                  disabled={busy}
+                  onClick={goValidate}
+                >
+                  {busy ? 'Analiza…' : 'Dalej — walidacja'}
+                </button>
+              </div>
+            </>
+          )}
+          {step === 2 && batch && (
+            <>
+              <button
+                type="button"
+                className={styles.cancelBtn}
+                onClick={() => setStep(1)}
+                disabled={busy}
+              >
+                Wstecz
+              </button>
+              <div className={styles.footerRight}>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  onClick={mergeSelected}
+                  disabled={busy}
+                >
+                  Połącz zaznaczone
+                </button>
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={busy}
+                  onClick={() => setStep(3)}
+                >
+                  Dalej — podsumowanie
+                </button>
+              </div>
+            </>
+          )}
+          {step === 3 && batch && (
+            batch.status === 'committed' ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
                   onClick={() => openSeriesPdf(batch.public_id).catch((e) => setError(errMessage(e)))}
                 >
                   Zestawienie PDF
                 </button>
-                <button type="button" className="btn btn-primary" onClick={onClose}>
-                  Zamknij
-                </button>
-              </div>
+                <div className={styles.footerRight}>
+                  <button type="button" className={styles.primaryBtn} onClick={onClose}>
+                    Zamknij
+                  </button>
+                </div>
+              </>
             ) : (
-              <div className={styles.actions}>
-                <button type="button" className="btn" onClick={() => setStep(2)} disabled={busy}>
+              <>
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  onClick={() => setStep(2)}
+                  disabled={busy}
+                >
                   Wstecz
                 </button>
-                <button type="button" className="btn btn-primary" disabled={busy} onClick={commit}>
-                  {busy ? 'Tworzenie…' : 'Utwórz faktury'}
-                </button>
-              </div>
-            )}
-          </>
-        )}
+                <div className={styles.footerRight}>
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    disabled={busy}
+                    onClick={commit}
+                  >
+                    {busy ? 'Tworzenie…' : 'Utwórz faktury'}
+                  </button>
+                </div>
+              </>
+            )
+          )}
+        </footer>
       </div>
     </div>
   );
