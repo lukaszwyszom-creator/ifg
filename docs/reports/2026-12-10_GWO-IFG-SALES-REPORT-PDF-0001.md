@@ -6,10 +6,10 @@
 **BASELINE_RUNTIME_SHA:** `3234976` (DS723+ przed deployem tego GWO)
 
 ## STATUS
-IMPLEMENTATION_COMPLETE → READY_FOR_DEPLOY (po PR/merge) → oczekiwany DEPLOYED_TO_DS723
+DEPLOYED_TO_DS723 — oczekiwanie na akceptację użytkownika przed PRODUCTION_VERIFIED
 
 ## VERDICT
-GO — zestawienie szczegółowe PDF sprzedaży (READ-ONLY) gotowe do wdrożenia.
+GO — wdrożone na DS723+; smoke produkcyjny READ-ONLY PASS.
 
 ## Zakres zrealizowany
 - Backend: `SalesReportService` + WeasyPrint PDF A4 landscape, endpointy:
@@ -70,17 +70,27 @@ GO — zestawienie szczegółowe PDF sprzedaży (READ-ONLY) gotowe do wdrożenia
 | ACCOUNTING_DATA_UNCHANGED | PASS (brak write w service) |
 | SALES_PDF_REGRESSION | N/A nowych generatorów indywidualnych — nie ruszano |
 | PURCHASE_PDF_REGRESSION | N/A — nie ruszano CIRFMF |
-| FINAL_REPO_SHA | (uzupełnić po merge) |
-| FINAL_RUNTIME_SHA | (uzupełnić po deploy) |
-| PRODUCTION_HEALTH | (po deploy) |
-| KNOWN_ISSUES | Brak multi-item w list API (nie dotyczy raportu). Perf 500≈10s. |
+| FINAL_REPO_SHA | 84567ff650d1774be1c090f6e224b7598b21c8df |
+| FINAL_RUNTIME_SHA | 84567ff650d1774be1c090f6e224b7598b21c8df |
+| PRODUCTION_HEALTH | PASS (api/worker/db healthy; GET /health ok) |
+| KNOWN_ISSUES | Dirty CRLF contractors.py/schemas na DS723 (kosmetyka, poza zakresem). Perf 500≈10s. SKIP_TESTS=1 przy deploy (GDD-0025). |
 
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
+
+## Production smoke (READ-ONLY)
+
+- SHA repo+runtime: `84567ff650d1774be1c090f6e224b7598b21c8df`
+- PR: https://github.com/lukaszwyszom-creator/ifg/pull/25 (merged)
+- `modules_ok` w kontenerze api
+- `GET .../product-options` → 200, 9 produktów (2026)
+- `GET .../sales.pdf` grudzień 2026 → 200, `%PDF-`, 50073 B
+- pusty zakres 2099 → 200, `%PDF-`, 17092 B
+- Guardian: branch+commit zgodne; kontenery healthy
 
 ## Decyzje dla ChatGPT
 
