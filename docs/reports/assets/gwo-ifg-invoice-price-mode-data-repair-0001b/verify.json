@@ -1,0 +1,146 @@
+{
+  "stamp_count": 31,
+  "stamp_bad": [],
+  "repair_ok": true,
+  "fv17": {
+    "item": {
+      "price_mode": "gross",
+      "unit_price_gross": "120.0000",
+      "net_amount": "2285.71",
+      "vat_amount": "114.29",
+      "gross_amount": "2400.00",
+      "unit_price_net": "114.29",
+      "quantity": "20.0000",
+      "vat_rate": "5.00"
+    },
+    "totals": {
+      "total_net": "2285.71",
+      "total_vat": "114.29",
+      "total_gross": "2400.00"
+    },
+    "number": "FV/17/12/2026",
+    "status": "ready_for_submission",
+    "ok": true
+  },
+  "fv7": [
+    {
+      "number_local": "FV/7/12/2026",
+      "status": "ready_for_submission",
+      "totals_json": {
+        "total_net": "5714.29",
+        "total_vat": "285.71",
+        "total_gross": "6000.00"
+      },
+      "price_mode": "gross",
+      "unit_price_gross": "120.0000",
+      "net_amount": "5714.29",
+      "vat_amount": "285.71",
+      "gross_amount": "6000.00",
+      "item_id": "472130be-302e-4203-9c99-a5e212217e88",
+      "invoice_id": "ed5dec06-0d14-4aef-b91b-85875da52420"
+    }
+  ],
+  "fv16": [
+    {
+      "number_local": "FV/16/12/2026",
+      "status": "ready_for_submission",
+      "totals_json": {
+        "total_net": "2285.71",
+        "total_vat": "114.29",
+        "total_gross": "2400.00"
+      },
+      "price_mode": "gross",
+      "unit_price_gross": "120.0000",
+      "net_amount": "2285.71",
+      "vat_amount": "114.29",
+      "gross_amount": "2400.00",
+      "item_id": "edf25c72-854b-49b1-b629-770d3154c9dc",
+      "invoice_id": "68e6994f-0e93-4818-b4c9-57ce64cbacc0"
+    }
+  ],
+  "c_unchanged": true,
+  "c_rows": [
+    {
+      "name": "Kościoły Archidiecezji Warmińskiej t.I - Jesionowo",
+      "price_mode": null,
+      "unit_price_gross": null,
+      "net_amount": "1142.86",
+      "gross_amount": "1200.00"
+    },
+    {
+      "name": "Kościoły Archidiecezji Warmińskiej t.I - Frączki",
+      "price_mode": null,
+      "unit_price_gross": null,
+      "net_amount": "1142.86",
+      "gross_amount": "1200.00"
+    }
+  ],
+  "d_sample": {
+    "price_mode": null,
+    "gross_amount": "3600.00"
+  },
+  "payments_unchanged": true,
+  "pay_detail": [],
+  "warehouse_links": 0,
+  "ids_preserved": true,
+  "edit_mode": [
+    {
+      "number": "FV/7/12/2026",
+      "price_mode": "gross",
+      "unit_price_gross": "120.0000",
+      "gross_total": "6000.00",
+      "ok": true
+    },
+    {
+      "number": "FV/16/12/2026",
+      "price_mode": "gross",
+      "unit_price_gross": "120.0000",
+      "gross_total": "2400.00",
+      "ok": true
+    },
+    {
+      "number": "FV/17/12/2026",
+      "price_mode": "gross",
+      "unit_price_gross": "120.0000",
+      "gross_total": "2400.00",
+      "ok": true
+    }
+  ],
+  "idempotency": [
+    {
+      "number": "FV/7/12/2026",
+      "ok": true,
+      "before_gross": "6000.00",
+      "after_gross": "6000.00"
+    },
+    {
+      "number": "FV/17/12/2026",
+      "ok": true,
+      "before_gross": "2400.00",
+      "after_gross": "2400.00"
+    }
+  ],
+  "fv17_remaining": "2400.00",
+  "net_delta": "-0.09",
+  "vat_delta": "0.00",
+  "gross_delta": "-0.09",
+  "payments_delta": "0.00",
+  "sales_report_focus": {
+    "FV/7/12/2026": {
+      "line_gross": "6000.00",
+      "remaining": "6000.00"
+    },
+    "FV/16/12/2026": {
+      "line_gross": "2400.00",
+      "remaining": "2400.00"
+    },
+    "FV/17/12/2026": {
+      "line_gross": "2400.00",
+      "remaining": "2400.00"
+    }
+  },
+  "production_health": {
+    "http": 200,
+    "status": "ok"
+  }
+}
