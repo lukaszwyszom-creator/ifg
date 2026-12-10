@@ -178,11 +178,7 @@ class FA3Mapper:
             _el(row, "P_7", item.name)
             _el(row, "P_8A", item.unit)
             _el(row, "P_8B", _fmt(item.quantity))
-            _el(row, "P_9A", _fmt(item.unit_price_net))
-            _el(row, "P_11", _fmt(item.net_total))
-            if item.vat_total > Decimal("0"):
-                _el(row, "P_11Vat", _fmt(item.vat_total))
-            _el(row, "P_12", _fmt_line_vat_rate(item.vat_rate))
+            FA3Mapper._build_fa_wiersz_amounts(row, item)
 
         FA3Mapper._build_platnosc(fa, invoice)
 
@@ -243,6 +239,47 @@ class FA3Mapper:
         if not schema.validate(root):
             errors = "; ".join(str(e) for e in schema.error_log)
             raise KSeFMappingError(f"Dokument niezgodny z XSD FA(3): {errors}")
+
+    @staticmethod
+    def _line_uses_gross_fa3(item) -> bool:
+        """Art. 106e ust. 7 i 8 — pozycja z utrwalonym trybem BRUTTO.
+
+        Legacy (`price_mode` null/unknown) pozostaje na ścieżce NETTO (P_9A/P_11).
+        Nie zgadujemy trybu z kartoteki ani z matematyki linii.
+        """
+        return (getattr(item, "price_mode", None) or "").strip().lower() == "gross"
+
+    @staticmethod
+    def _build_fa_wiersz_amounts(row: etree._Element, item) -> None:
+        """Mapuje ceny/wartości FaWiersz bez przeliczania zapisanych kwot.
+
+        NETTO / legacy: P_9A + P_11 (+ opcjonalnie P_11Vat) + P_12.
+        BRUTTO (art. 106e ust. 7/8): P_9B + P_11A (+ opcjonalnie P_11Vat) + P_12.
+        Pary netto/brutto są wzajemnie wykluczające — nigdy jednocześnie.
+        """
+        if FA3Mapper._line_uses_gross_fa3(item):
+            unit_gross = getattr(item, "unit_price_gross", None)
+            if unit_gross is None or Decimal(str(unit_gross)) <= Decimal("0"):
+                raise KSeFMappingError(
+                    f"Pozycja '{item.name}': price_mode=gross wymaga utrwalonego "
+                    "unit_price_gross > 0 (art. 106e ust. 7 i 8 — pole P_9B)."
+                )
+            if item.gross_total is None or Decimal(str(item.gross_total)) < Decimal("0"):
+                raise KSeFMappingError(
+                    f"Pozycja '{item.name}': price_mode=gross wymaga utrwalonego "
+                    "gross_total (art. 106e ust. 7 i 8 — pole P_11A)."
+                )
+            # Źródło prawdy: zapisane wartości — bez recalc z unit_price_net.
+            _el(row, "P_9B", _fmt(unit_gross))
+            _el(row, "P_11A", _fmt(item.gross_total))
+        else:
+            _el(row, "P_9A", _fmt(item.unit_price_net))
+            _el(row, "P_11", _fmt(item.net_total))
+
+        if item.vat_total > Decimal("0"):
+            # Art. 106e ust. 10 — opcjonalna kwota VAT pozycji (dozwolona w obu trybach).
+            _el(row, "P_11Vat", _fmt(item.vat_total))
+        _el(row, "P_12", _fmt_line_vat_rate(item.vat_rate))
 
     @staticmethod
     def _build_platnosc(fa: etree._Element, invoice: Invoice) -> None:
