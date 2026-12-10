@@ -292,7 +292,10 @@ class InvoiceService:
         invoice.buyer_snapshot = buyer_snapshot
         invoice.seller_snapshot = company_snapshot
 
-        items = InvoiceTotalsCalculator.build_items(raw_items)
+        items = InvoiceTotalsCalculator.build_items(
+            raw_items,
+            existing_items=list(invoice.items or []),
+        )
         total_net, total_vat, total_gross = InvoiceTotalsCalculator.calculate_totals(items)
 
         invoice.issue_date = issue_date

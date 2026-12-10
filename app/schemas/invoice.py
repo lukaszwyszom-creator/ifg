@@ -14,7 +14,8 @@ class InvoiceItemInput(BaseModel):
     unit: str
     unit_price_net: Decimal
     vat_rate: Decimal
-    price_mode: str = "net"
+    # None / omitted on legacy reopen — backend preserves stored amounts when inputs match
+    price_mode: str | None = "net"
     unit_price_gross: Decimal | None = None
     isbn: str | None = None
 
@@ -62,6 +63,8 @@ class InvoiceItemResponse(BaseModel):
     gross_total: Decimal
     sort_order: int
     isbn: str | None = None
+    price_mode: str | None = None
+    unit_price_gross: Decimal | None = None
 
     @classmethod
     def from_domain(cls, item: InvoiceItem) -> "InvoiceItemResponse":
@@ -77,6 +80,8 @@ class InvoiceItemResponse(BaseModel):
             gross_total=item.gross_total,
             sort_order=item.sort_order,
             isbn=item.isbn,
+            price_mode=item.price_mode,
+            unit_price_gross=item.unit_price_gross,
         )
 
 

@@ -52,6 +52,9 @@ class InvoiceItem:
     # kwota VAT przeliczona na PLN (wymagana przez FA(3) gdy currency != PLN)
     vat_amount_pln: Decimal | None = None
     isbn: str | None = None
+    # net|gross|None — None = legacy / unknown (do not invent)
+    price_mode: str | None = None
+    unit_price_gross: Decimal | None = None
 
 
 @dataclass(slots=True)

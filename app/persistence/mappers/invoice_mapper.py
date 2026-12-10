@@ -248,6 +248,8 @@ class InvoiceMapper:
             sort_order=orm.sort_order,
             vat_amount_pln=orm.vat_amount_pln,
             isbn=orm.isbn,
+            price_mode=orm.price_mode,
+            unit_price_gross=orm.unit_price_gross,
         )
 
     @staticmethod
@@ -266,6 +268,8 @@ class InvoiceMapper:
             sort_order=item.sort_order,
             vat_amount_pln=item.vat_amount_pln,
             isbn=item.isbn,
+            price_mode=item.price_mode,
+            unit_price_gross=item.unit_price_gross,
         )
 
     @staticmethod
