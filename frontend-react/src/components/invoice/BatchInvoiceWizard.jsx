@@ -97,6 +97,26 @@ function formatPaymentMethod(method) {
   return method || '—';
 }
 
+const KSEF_STATUS_PL = {
+  ready_for_submission: 'gotowa do wysyłki',
+  accepted: 'zaakceptowana',
+  rejected: 'odrzucona',
+  pending: 'oczekująca',
+  sent: 'wysłana',
+  failed: 'błąd',
+  draft: 'szkic',
+};
+
+function localizeValidationMessage(msg) {
+  if (!msg) return msg;
+  let out = String(msg);
+  for (const [en, pl] of Object.entries(KSEF_STATUS_PL)) {
+    out = out.replace(new RegExp(`\\b${en}\\b`, 'gi'), pl);
+  }
+  out = out.replace(/status KSeF\/IFG:/gi, 'status KSeF:');
+  return out;
+}
+
 function rowRemountKey(row) {
   // Wymusza remount inputów po odświeżeniu stanu z backendu (naprawa defaultValue).
   return [
@@ -483,11 +503,40 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     try {
       const fresh = await invoiceBatchesApi.unmerge(batch.id, groupId);
       applyCanonicalBatchIfCurrent(fresh, gen);
-      setInfo('Rozłączono grupę — rekordy znów są osobnymi fakturami w planie.');
+      setInfo(
+        'Rozłączono grupę — przywrócono nabywcę, płatność i termin ze stanu sprzed połączenia.'
+      );
     } catch (e) {
-      setError(errMessage(e));
+      const details = e?.response?.data?.error?.details;
+      if (details?.reason === 'missing_pre_merge_snapshot') {
+        setError(
+          'Tej grupy nie można wiernie rozłączyć (brak zapisu sprzed połączenia). ' +
+            'Zaimportuj arkusz ponownie albo popraw pola ręcznie.'
+        );
+      } else {
+        setError(errMessage(e));
+      }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function acknowledgeDuplicateGroup(row) {
+    const label = row.merge_group_id
+      ? 'całą wspólną fakturę (wszystkie pozycje grupy)'
+      : 'ten rekord';
+    const ok = window.confirm(
+      `Wystawić ${label} mimo wykrytego podobieństwa do istniejącej faktury?\n\n` +
+        'To świadoma decyzja — system nie zablokuje zapisu tej pozycji z powodu duplikatu.'
+    );
+    if (!ok) return;
+    const gen = ++stateGenRef.current;
+    try {
+      const fresh = await invoiceBatchesApi.acknowledgeDuplicate(batch.id, row.id);
+      applyCanonicalBatchIfCurrent(fresh, gen);
+      setInfo('Zaakceptowano wystawienie mimo podobieństwa.');
+    } catch (e) {
+      setError(errMessage(e));
     }
   }
 
@@ -767,7 +816,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   className={`${styles.summaryItem} ${styles.summaryClickable}`}
                   onClick={() => setStatusFilter('excluded')}
                 >
-                  Wykluczone
+                  Pominięte
                   <strong>{counts.excluded ?? 0}</strong>
                 </button>
                 <button
@@ -775,7 +824,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   className={`${styles.summaryItem} ${styles.summaryClickable}`}
                   onClick={() => setStatusFilter('active')}
                 >
-                  Aktywne (bez FV)
+                  Do zafakturowania
                   <strong>
                     {Number(counts.total || 0) - Number(counts.no_invoice_needed || 0)}
                   </strong>
@@ -795,18 +844,18 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 </div>
               )}
               <div className={styles.subtitle}>
-                Plan faktur (backend): {summary.invoice_count ?? '—'} faktur ·{' '}
-                {totals.line_count ?? counts.ready ?? '—'} pozycji · filtr: {statusFilter}
+                Plan faktur: {summary.invoice_count ?? '—'} faktur ·{' '}
+                {totals.line_count ?? counts.ready ?? '—'} pozycji
               </div>
 
               <div className={styles.tableWrap}>
-                <table className={styles.table}>
+                <table className={`${styles.table} ${styles.tableSticky}`}>
                   <thead>
                     <tr>
-                      <th />
-                      <th>#</th>
-                      <th>Miejscowość</th>
-                      <th className={styles.colContractor}>Kontrahent</th>
+                      <th className={styles.stickyCol0} />
+                      <th className={styles.stickyCol1}>#</th>
+                      <th className={styles.stickyCol2}>Miejscowość</th>
+                      <th className={`${styles.colContractor} ${styles.stickyCol3}`}>Kontrahent</th>
                       <th className={styles.colNip}>NIP</th>
                       <th>Ilość</th>
                       <th>Brutto Excel</th>
@@ -815,8 +864,8 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                       <th>Pozostało</th>
                       <th>Płatność</th>
                       <th>Termin</th>
-                      <th>Status</th>
-                      <th />
+                      <th className={styles.colStatus}>Status</th>
+                      <th className={styles.colActions}>Akcje</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -832,6 +881,8 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                         rem != null &&
                         Math.abs(Number(row.excel_balance) - rem) > 0.05;
                       const merged = Boolean(row.merge_group_id);
+                      const verifiedBuyer = Boolean(row.buyer_id);
+                      const msgs = (row.validation_messages || []).map(localizeValidationMessage);
                       return (
                         <tr
                           key={rowRemountKey(row)}
@@ -840,7 +891,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                           } ${merged ? styles.rowMerged : ''}`}
                           data-merge-group={row.merge_group_id || undefined}
                         >
-                          <td>
+                          <td className={styles.stickyCol0}>
                             {row.status !== 'skipped' && (
                               <input
                                 type="checkbox"
@@ -854,8 +905,8 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                               />
                             )}
                           </td>
-                          <td>{row.source_row_number}</td>
-                          <td>
+                          <td className={styles.stickyCol1}>{row.source_row_number}</td>
+                          <td className={styles.stickyCol2}>
                             <input
                               defaultValue={row.locality || ''}
                               onBlur={(e) => {
@@ -864,20 +915,29 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                                 }
                               }}
                             />
-                            <div className={styles.cellHint}>źródło XLS</div>
                           </td>
-                          <td className={styles.colContractor} title={row.contractor_name || ''}>
-                            <input
-                              defaultValue={row.contractor_name || ''}
-                              title={row.contractor_name || ''}
-                              onBlur={(e) => {
-                                if (e.target.value !== (row.contractor_name || '')) {
-                                  patchRow(row.id, { contractor_name: e.target.value });
-                                }
-                              }}
-                            />
-                            {merged && (
-                              <div className={styles.cellHint}>uzgodniony nabywca</div>
+                          <td
+                            className={`${styles.colContractor} ${styles.stickyCol3}`}
+                            title={[row.contractor_name, row.buyer_address].filter(Boolean).join(' · ')}
+                          >
+                            {verifiedBuyer ? (
+                              <div className={styles.buyerLocked}>
+                                <strong>{row.contractor_name || '—'}</strong>
+                                {row.buyer_address && (
+                                  <div className={styles.cellHint}>{row.buyer_address}</div>
+                                )}
+                                <div className={styles.cellHint}>z kartoteki IFG</div>
+                              </div>
+                            ) : (
+                              <input
+                                defaultValue={row.contractor_name || ''}
+                                title={row.contractor_name || ''}
+                                onBlur={(e) => {
+                                  if (e.target.value !== (row.contractor_name || '')) {
+                                    patchRow(row.id, { contractor_name: e.target.value });
+                                  }
+                                }}
+                              />
                             )}
                           </td>
                           <td className={styles.colNip}>
@@ -895,7 +955,15 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                           <td>
                             <input
                               type="number"
-                              defaultValue={row.quantity ?? ''}
+                              defaultValue={
+                                row.quantity == null || row.quantity === ''
+                                  ? ''
+                                  : Number.isInteger(Number(row.quantity)) ||
+                                      Math.abs(Number(row.quantity) - Math.round(Number(row.quantity))) <
+                                        1e-9
+                                    ? String(Math.round(Number(row.quantity)))
+                                    : String(row.quantity)
+                              }
                               onBlur={(e) => {
                                 const v = e.target.value;
                                 if (String(v) !== String(row.quantity ?? '')) {
@@ -946,8 +1014,10 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                               }
                             />
                           </td>
-                          <td className={STATUS_CLASS[row.status] || ''}>
-                            {STATUS_LABEL[row.status] || row.status}
+                          <td className={`${STATUS_CLASS[row.status] || ''} ${styles.colStatus}`}>
+                            <div className={styles.statusLabel}>
+                              {STATUS_LABEL[row.status] || row.status}
+                            </div>
                             {merged && (
                               <div className={styles.mergeBadge}>
                                 Wspólna faktura
@@ -960,29 +1030,24 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                                 </button>
                               </div>
                             )}
-                            {row.validation_messages?.length > 0 && (
-                              <div
-                                className={styles.subtitle}
-                                title={row.validation_messages.join(' | ')}
-                              >
-                                {row.validation_messages.join(' · ')}
+                            {msgs.length > 0 && (
+                              <div className={styles.statusMsgs} title={msgs.join(' | ')}>
+                                {msgs.map((m) => (
+                                  <div key={m} className={styles.statusMsgLine}>
+                                    {m}
+                                  </div>
+                                ))}
                               </div>
                             )}
                           </td>
-                          <td>
+                          <td className={styles.colActions}>
                             {row.status === 'potential_duplicate' && (
                               <button
                                 type="button"
                                 className={styles.rowAction}
-                                onClick={() => {
-                                  const gen = ++stateGenRef.current;
-                                  invoiceBatchesApi
-                                    .acknowledgeDuplicate(batch.id, row.id)
-                                    .then((fresh) => applyCanonicalBatchIfCurrent(fresh, gen))
-                                    .catch((e) => setError(errMessage(e)));
-                                }}
+                                onClick={() => acknowledgeDuplicateGroup(row)}
                               >
-                                Akceptuj duplikat
+                                Wystaw mimo podobieństwa
                               </button>
                             )}
                             {row.status !== 'skipped' && (
@@ -991,7 +1056,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                                 className={styles.rowAction}
                                 onClick={() => patchRow(row.id, { included: !row.included })}
                               >
-                                {row.included ? 'Wyklucz' : 'Przywróć'}
+                                {row.included ? 'Pomiń rekord' : 'Przywróć'}
                               </button>
                             )}
                           </td>
@@ -1045,7 +1110,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
               </div>
               <div className={styles.summaryBox}>
                 <div className={styles.summaryItem}>
-                  Faktury (plan backend)
+                  Faktury (plan)
                   <strong>{summary.invoice_count ?? summary.invoice_estimate ?? '—'}</strong>
                 </div>
                 <div className={styles.summaryItem}>
@@ -1083,7 +1148,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   <strong>{counts.no_invoice_needed ?? 0}</strong>
                 </div>
                 <div className={styles.summaryItem}>
-                  Wykluczone
+                  Pominięte
                   <strong>{counts.excluded ?? 0}</strong>
                 </div>
                 <div className={styles.summaryItem}>

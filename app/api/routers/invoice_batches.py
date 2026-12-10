@@ -114,7 +114,7 @@ async def create_batch(
         column_map=column_map,
         profile_id=pid,
     )
-    return ImportBatchResponse.from_orm(batch)
+    return service.build_batch_response(batch)
 
 
 @router.get("", response_model=list[ImportBatchListItem])
@@ -150,8 +150,8 @@ def get_batch(
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     _: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ImportBatchResponse:
-    # Kanoniczny stan: odśwież summary przy odczycie szkicu (np. po Wznów)
-    return ImportBatchResponse.from_orm(service.load_canonical_batch(batch_id))
+    # Kanoniczny stan: sync nabywcy + summary przy odczycie szkicu (np. po Wznów)
+    return service.build_batch_response(service.load_canonical_batch(batch_id))
 
 
 @router.patch("/{batch_id}/rows/{row_id}", response_model=ImportBatchResponse)
@@ -168,7 +168,7 @@ def patch_row(
     if "buyer_id" in patch and patch["buyer_id"] is not None:
         patch["buyer_id"] = str(patch["buyer_id"])
     batch = service.update_row(batch_id, row_id, patch, actor)
-    return ImportBatchResponse.from_orm(batch)
+    return service.build_batch_response(batch)
 
 
 @router.post(
@@ -181,7 +181,7 @@ def acknowledge_duplicate(
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     _: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ImportBatchResponse:
-    return ImportBatchResponse.from_orm(
+    return service.build_batch_response(
         service.acknowledge_duplicate(batch_id, row_id)
     )
 
@@ -197,7 +197,7 @@ def merge_rows(
     if body.resolution is not None:
         resolution = body.resolution.model_dump(exclude_unset=True)
     batch = service.merge_rows(batch_id, body.row_ids, actor, resolution=resolution)
-    return ImportBatchResponse.from_orm(batch)
+    return service.build_batch_response(batch)
 
 
 @router.post("/{batch_id}/unmerge/{merge_group_id}", response_model=ImportBatchResponse)
@@ -207,7 +207,7 @@ def unmerge_rows(
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     _: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ImportBatchResponse:
-    return ImportBatchResponse.from_orm(
+    return service.build_batch_response(
         service.unmerge_rows(batch_id, merge_group_id)
     )
 
@@ -221,4 +221,4 @@ def commit_batch(
 ) -> ImportBatchResponse:
     batch = service.commit_batch(batch_id, actor)
     session.flush()
-    return ImportBatchResponse.from_orm(batch)
+    return service.build_batch_response(batch)

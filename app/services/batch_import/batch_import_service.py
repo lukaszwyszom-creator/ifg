@@ -317,10 +317,30 @@ class BatchImportService:
     def load_canonical_batch(self, batch_id: UUID) -> InvoiceImportBatchORM:
         """Kanoniczny stan serii: wiersze + świeży, spójny validation_summary."""
         batch = self.get_batch(batch_id)
+        # Napraw rozjazd NIP↔nazwa (np. stare serie / resolve bez nadpisania nazwy)
+        synced = False
+        for row in batch.rows:
+            if self._sync_row_buyer_identity(row):
+                synced = True
         if batch.status != BATCH_COMMITTED:
+            if synced:
+                self._flag_potential_duplicates(batch)
             self._refresh_batch_summary(batch)
             self.session.flush()
+        elif synced:
+            self.session.flush()
         return batch
+
+    def build_batch_response(self, batch: InvoiceImportBatchORM):
+        """Serializacja z adresem nabywcy z kartoteki (nie z XLS)."""
+        from app.schemas.invoice_batch_import import ImportBatchResponse
+
+        addr_map: dict[str, str] = {}
+        for row in batch.rows or []:
+            addr = self._buyer_address_line(row.buyer_id)
+            if addr:
+                addr_map[str(row.id)] = addr
+        return ImportBatchResponse.from_orm(batch, row_buyer_addresses=addr_map)
 
     def list_batches(self, *, limit: int = 50) -> list[InvoiceImportBatchORM]:
         return list(
@@ -367,8 +387,7 @@ class BatchImportService:
                 if contractor is None:
                     raise ValidationError("Nie znaleziono kontrahenta o podanym identyfikatorze.")
                 row.buyer_id = contractor.id
-                row.nip = _normalize_nip(contractor.nip) or row.nip
-                row.contractor_name = contractor.name
+                self._sync_row_buyer_identity(row)
             else:
                 row.buyer_id = None
         if "quantity" in patch and patch["quantity"] is not None:
@@ -448,6 +467,9 @@ class BatchImportService:
             )
 
         if confirmed:
+            # Snapshot PRZED uzgodnieniem — wymagany do wiernego Rozłącz
+            for row in rows:
+                row.pre_merge_snapshot_json = self._capture_pre_merge_snapshot(row)
             self._apply_merge_resolution(rows, resolution or {}, actor)
             conflict_after = self._detect_merge_conflicts(rows)
             if conflict_after["has_conflict"]:
@@ -484,8 +506,12 @@ class BatchImportService:
             )
 
         group_id = uuid4()
+        # Bez resolution (brak konfliktu) też zapisz snapshot przed scaleniem pól tożsamości
         for row in rows:
+            if not row.pre_merge_snapshot_json:
+                row.pre_merge_snapshot_json = self._capture_pre_merge_snapshot(row)
             row.merge_group_id = group_id
+            self._sync_row_buyer_identity(row)
             # Zawsze pełna rewalidacja po merge — nie tylko needs_input
             self._revalidate_row_after_edit(row, batch)
         self._flag_potential_duplicates(batch)
@@ -550,6 +576,126 @@ class BatchImportService:
             "localities": [r.locality for r in rows if r.locality],
         }
 
+    def _capture_pre_merge_snapshot(self, row: InvoiceImportRowORM) -> dict[str, Any]:
+        return {
+            "nip": row.nip,
+            "contractor_name": row.contractor_name,
+            "buyer_id": str(row.buyer_id) if row.buyer_id else None,
+            "payment_method": row.payment_method,
+            "due_date": row.due_date.isoformat() if row.due_date else None,
+            "payment_raw": row.payment_raw,
+            "status": row.status,
+            "validation_messages": list(row.validation_messages_json or []),
+            "included": row.included,
+        }
+
+    def _restore_pre_merge_snapshot(self, row: InvoiceImportRowORM) -> None:
+        snap = row.pre_merge_snapshot_json or {}
+        row.nip = snap.get("nip")
+        row.contractor_name = snap.get("contractor_name")
+        raw_buyer = snap.get("buyer_id")
+        row.buyer_id = UUID(str(raw_buyer)) if raw_buyer else None
+        row.payment_method = snap.get("payment_method")
+        due = snap.get("due_date")
+        row.due_date = date.fromisoformat(due) if due else None
+        row.payment_raw = snap.get("payment_raw")
+        # Status / messages: przywróć snapshot, potem pełna rewalidacja i dupe scan
+        if snap.get("status"):
+            row.status = str(snap["status"])
+        row.validation_messages_json = list(snap.get("validation_messages") or [])
+        if "included" in snap and snap["included"] is not None:
+            row.included = bool(snap["included"])
+        row.pre_merge_snapshot_json = None
+        # Nie nadpisuj przywróconego NIP z buyer_id — tylko uzgodnij nazwę gdy para spójna
+        if row.buyer_id:
+            bid, cnip, name = self._verified_buyer_identity(buyer_id=row.buyer_id)
+            if cnip and row.nip and cnip != row.nip:
+                row.buyer_id = None
+            elif name and row.buyer_id:
+                row.contractor_name = name
+
+    def _verified_buyer_identity(
+        self, buyer_id: UUID | None = None, nip: str | None = None, actor: AuthenticatedUser | None = None
+    ) -> tuple[UUID | None, str | None, str | None]:
+        """Zwraca (buyer_id, nip, display_name) z kartoteki (+ override), nigdy z XLS."""
+        repo = ContractorRepository(self.session)
+        contractor = None
+        if buyer_id is not None:
+            contractor = repo.get_by_id(buyer_id)
+        elif nip:
+            contractor = repo.get_by_nip(nip)
+            if contractor is None and self.contractor_service is not None and actor is not None:
+                try:
+                    result = self.contractor_service.get_by_nip(nip, actor)
+                    cid = result.get("id") or result.get("contractor_id")
+                    if cid:
+                        contractor = repo.get_by_id(UUID(str(cid)))
+                    if contractor is None:
+                        name = result.get("name")
+                        return (
+                            UUID(str(cid)) if cid else None,
+                            _normalize_nip(result.get("nip") or nip),
+                            name,
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("buyer identity REGON lookup failed for %s: %s", nip, exc)
+
+        if contractor is None:
+            return None, _normalize_nip(nip) if nip else None, None
+
+        name = contractor.name
+        if self.contractor_service is not None:
+            try:
+                # Preferuj nazwę z override (kartoteka efektywna), bez mutacji XLS
+                from app.persistence.repositories.contractor_override_repository import (
+                    ContractorOverrideRepository,
+                )
+
+                ov = ContractorOverrideRepository(self.session).get_active_by_contractor_id(
+                    contractor.id
+                )
+                if ov is not None and ov.name is not None:
+                    name = ov.name
+            except Exception:  # noqa: BLE001
+                pass
+        return contractor.id, _normalize_nip(contractor.nip), name
+
+    def _sync_row_buyer_identity(self, row: InvoiceImportRowORM) -> bool:
+        """Wymuś NIP+nazwę z buyer_id. Zwraca True gdy coś zmieniono."""
+        if not row.buyer_id and not row.nip:
+            return False
+        buyer_id, nip, name = self._verified_buyer_identity(
+            buyer_id=row.buyer_id, nip=row.nip
+        )
+        changed = False
+        if buyer_id and row.buyer_id != buyer_id:
+            row.buyer_id = buyer_id
+            changed = True
+        if nip and row.nip != nip:
+            row.nip = nip
+            changed = True
+        if name and row.contractor_name != name:
+            # Zawsze nadpisuj — XLS / stary merge nie może trzymać obcej nazwy przy buyer_id
+            row.contractor_name = name
+            changed = True
+        return changed
+
+    def _buyer_address_line(self, buyer_id: UUID | None) -> str | None:
+        if not buyer_id:
+            return None
+        repo = ContractorRepository(self.session)
+        c = repo.get_by_id(buyer_id)
+        if c is None:
+            return None
+        street = " ".join(
+            x for x in [(c.street or "").strip(), (c.building_no or "").strip()] if x
+        )
+        city = " ".join(
+            x for x in [(c.postal_code or "").strip(), (c.city or "").strip()] if x
+        )
+        parts = [p for p in [street, city] if p]
+        return ", ".join(parts) if parts else None
+
     def _apply_merge_resolution(
         self,
         rows: list[InvoiceImportRowORM],
@@ -557,11 +703,7 @@ class BatchImportService:
         actor: AuthenticatedUser,
     ) -> None:
         """Ujednolić nabywcę / płatność. NIP+nazwa pochodzą z jednego kontrahenta IFG."""
-        from app.persistence.models.contractor import ContractorORM
-
-        repo = ContractorRepository(self.session)
         nip = _normalize_nip(resolution.get("nip"))
-        client_name = (resolution.get("contractor_name") or "").strip() or None
         method = resolution.get("payment_method")
         due = resolution.get("due_date")
         if isinstance(due, str) and due:
@@ -570,56 +712,38 @@ class BatchImportService:
         if buyer_id and not isinstance(buyer_id, UUID):
             buyer_id = UUID(str(buyer_id))
 
-        contractor: ContractorORM | None = None
-        if buyer_id is not None:
-            contractor = repo.get_by_id(buyer_id)
-            if contractor is None:
-                raise ValidationError(
-                    "Nie znaleziono kontrahenta o podanym identyfikatorze — "
-                    "wybierz nabywcę z bazy IFG."
-                )
-        elif nip:
-            contractor = repo.get_by_nip(nip)
-            if contractor is None and self.contractor_service is not None:
-                try:
-                    result = self.contractor_service.get_by_nip(nip, actor)
-                    cid = result.get("id") or result.get("contractor_id")
-                    contractor = repo.get_by_nip(nip)
-                    if contractor is None and cid:
-                        contractor = repo.get_by_id(UUID(str(cid)))
-                except Exception as exc:  # noqa: BLE001
-                    logger.info("merge resolution REGON lookup failed for %s: %s", nip, exc)
-
-        if contractor is not None:
-            # Integralność: NIP i nazwa WYŁĄCZNIE ze zweryfikowanego kontrahenta.
-            # Nie łączymy NIP jednego rekordu z nazwą drugiego / free-text FE.
-            buyer_id = contractor.id
-            nip = _normalize_nip(contractor.nip) or nip
-            name = contractor.name
-        else:
-            # Brak kontrahenta w IFG — zachowaj NIP, nazwę tylko jako wskazówkę;
-            # commit i tak wymaga buyer_id (ręczne dodanie kontrahenta).
-            name = client_name
-            buyer_id = None
+        buyer_id, nip, name = self._verified_buyer_identity(
+            buyer_id=buyer_id, nip=nip, actor=actor
+        )
+        # Free-text FE (contractor_name) jest IGNOROWANE gdy mamy zweryfikowanego nabywcę.
+        if buyer_id is None:
             if not nip:
                 raise ValidationError(
                     "Uzgodnienie wymaga NIP lub identyfikatora kontrahenta z bazy IFG."
                 )
+            # Brak kartoteki — nie wolno podszyć nazwy z innego wiersza XLS jako „zweryfikowanej”
+            name = None
 
         for row in rows:
             row.nip = nip
-            row.contractor_name = name
             row.buyer_id = buyer_id
+            if name is not None:
+                row.contractor_name = name
+            elif buyer_id is None:
+                # Brak kontrahenta: wyczyść nazwę z obcego wiersza — użytkownik musi dodać w kartotece
+                row.contractor_name = None
             if method is not None:
                 row.payment_method = method
             if due is not None:
                 row.due_date = due
+            self._sync_row_buyer_identity(row)
 
     def _revalidate_row_after_edit(
         self, row: InvoiceImportRowORM, batch: InvoiceImportBatchORM
     ) -> None:
         if row.status in (ROW_SKIPPED, ROW_TECHNICAL):
             return
+        self._sync_row_buyer_identity(row)
         msgs: list[str] = []
         if not row.nip and not row.buyer_id:
             msgs.append("Brak NIP nabywcy — wymagane uzupełnienie lub wybór kontrahenta.")
@@ -647,6 +771,7 @@ class BatchImportService:
                 m
                 for m in (row.validation_messages_json or [])
                 if "zaakceptowany przez użytkownika" in m
+                or "wystawiono mimo podobieństwa" in m
             ]
             row.validation_messages_json = prior
 
@@ -656,14 +781,25 @@ class BatchImportService:
         batch = self.get_batch(batch_id)
         if batch.status == BATCH_COMMITTED:
             raise ConflictError("Seria zatwierdzona.")
-        touched = False
-        for row in batch.rows:
-            if row.merge_group_id == merge_group_id:
-                row.merge_group_id = None
-                touched = True
-                self._revalidate_row_after_edit(row, batch)
-        if not touched:
+        group_rows = [r for r in batch.rows if r.merge_group_id == merge_group_id]
+        if not group_rows:
             raise NotFoundError("Nie znaleziono grupy połączenia.")
+        missing_snap = [r for r in group_rows if not r.pre_merge_snapshot_json]
+        if missing_snap:
+            raise ValidationError(
+                "Tej grupy nie można wiernie rozłączyć — brak snapshotu sprzed połączenia "
+                "(seria sprzed HOTFIX-04). Użyj ponownego importu arkusza albo świadomie "
+                "popraw pola ręcznie po usunięciu oznaczenia grupy nie jest dostępne.",
+                details={
+                    "reason": "missing_pre_merge_snapshot",
+                    "row_ids": [str(r.id) for r in missing_snap],
+                    "hint": "reimport_or_manual_edit",
+                },
+            )
+        for row in group_rows:
+            self._restore_pre_merge_snapshot(row)
+            row.merge_group_id = None
+            self._revalidate_row_after_edit(row, batch)
         self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
@@ -859,21 +995,35 @@ class BatchImportService:
     def acknowledge_duplicate(
         self, batch_id: UUID, row_id: UUID
     ) -> InvoiceImportBatchORM:
-        """User consciously accepts potential duplicate → mark ready if otherwise ok."""
+        """Świadome wystawienie mimo podobieństwa — dla całej grupy merge."""
         batch = self.get_batch(batch_id)
         row = self.session.get(InvoiceImportRowORM, row_id)
         if row is None or row.batch_id != batch.id:
             raise NotFoundError("Nie znaleziono wiersza.")
-        if row.status == ROW_POTENTIAL_DUPLICATE:
-            row.status = ROW_READY
+        targets = [row]
+        if row.merge_group_id:
+            targets = [
+                r
+                for r in batch.rows
+                if r.merge_group_id == row.merge_group_id and r.included
+            ]
+            # Nie pozwól na częściowe zatwierdzenie grupy
+            if any(r.status == ROW_POTENTIAL_DUPLICATE for r in targets):
+                targets = [
+                    r for r in targets if r.status == ROW_POTENTIAL_DUPLICATE
+                ] or targets
+        for target in targets:
+            if target.status != ROW_POTENTIAL_DUPLICATE:
+                continue
+            target.status = ROW_READY
             msgs = [
                 m
-                for m in (row.validation_messages_json or [])
+                for m in (target.validation_messages_json or [])
                 if "Potencjalny duplikat" not in m and "Podobieństwo" not in m
             ]
-            msgs.append("Potencjalny duplikat zaakceptowany przez użytkownika.")
-            row.validation_messages_json = msgs
-            self._revalidate_row_after_edit(row, batch)
+            msgs.append("Podobieństwo zaakceptowane — wystawiono mimo podobieństwa.")
+            target.validation_messages_json = msgs
+            self._revalidate_row_after_edit(target, batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
         return batch
@@ -1137,8 +1287,8 @@ class BatchImportService:
         local = ContractorRepository(self.session).get_by_nip(row.nip)
         if local is not None:
             row.buyer_id = local.id
-            if not row.contractor_name:
-                row.contractor_name = local.name
+            # Zawsze synchronizuj nazwę z kartoteki — nie zostawiaj nazwy z XLS
+            self._sync_row_buyer_identity(row)
             return
 
         if self.contractor_service is None:
@@ -1155,8 +1305,10 @@ class BatchImportService:
             buyer_id = result.get("id") or result.get("contractor_id")
             if buyer_id:
                 row.buyer_id = UUID(str(buyer_id))
-                if not row.contractor_name:
+                # Nadpisz nazwę efektywną z odpowiedzi (z override), nie z XLS
+                if result.get("name"):
                     row.contractor_name = result.get("name")
+                self._sync_row_buyer_identity(row)
                 return
         except Exception as exc:  # noqa: BLE001 — keep row editable
             logger.info("REGON/local lookup failed for NIP %s: %s", row.nip, exc)
@@ -1202,7 +1354,11 @@ class BatchImportService:
             if row.status in (ROW_SKIPPED, ROW_TECHNICAL, ROW_ERROR) or not row.included:
                 continue
             prior_msgs = list(row.validation_messages_json or [])
-            if any("zaakceptowany przez użytkownika" in m for m in prior_msgs):
+            if any(
+                "zaakceptowany przez użytkownika" in m
+                or "wystawiono mimo podobieństwa" in m
+                for m in prior_msgs
+            ):
                 continue
             if not row.nip or row.quantity is None:
                 continue
