@@ -10,8 +10,8 @@ Usunięcie problemów funkcjonalnych i ergonomicznych trzech etapów seryjnego w
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
 
 ## Wymagane pola raportu
@@ -44,13 +44,13 @@ FULL_SUITE: **1692 passed** (`test-ifg.sh`, bez SKIP_TESTS).
 
 ACCOUNTING_DATA_UNCHANGED: Tylko lokalna DB; prod bez faktur testowych / KSeF / zmian historycznych.
 
-FINAL_REPO_SHA: _(uzupełnione po merge)_
+FINAL_REPO_SHA: `08e2bd4` (merge PR #42; feature `13431d2`)
 
-FINAL_RUNTIME_SHA: _(uzupełnione po deploy)_
+FINAL_RUNTIME_SHA: `08e2bd4` (DS723+ deploy bez SKIP_TESTS)
 
-PRODUCTION_HEALTH: _(uzupełnione po deploy)_
+PRODUCTION_HEALTH: `{"status":"ok","environment":"production"}` — api/worker/db healthy; dist `index-B3jmPGeL.css` zawiera `nipInput`
 
-VERDICT: READY_FOR_DEPLOY — oczekuje na akceptację użytkownika przed PRODUCTION_VERIFIED.
+VERDICT: DEPLOYED_TO_DS723 — oczekuje na akceptację użytkownika przed PRODUCTION_VERIFIED.
 
 ## Artefakty
 
