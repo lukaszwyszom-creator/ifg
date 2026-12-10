@@ -346,16 +346,52 @@ function normalizeInitialItems(initialItems) {
   if (!initialItems?.length) {
     return [{ ...EMPTY_ITEM }];
   }
-  return initialItems.map((i) => ({
-    name: String(i?.name ?? ''),
-    isbn: i?.isbn != null ? String(i.isbn) : '',
-    quantity: String(Math.max(1, Math.round(Number(i?.quantity)) || 1)),
-    unit: String(i?.unit || 'szt.'),
-    price_mode: i?.price_mode === 'gross' ? 'gross' : 'net',
-    unit_price_net: i?.unit_price_net != null && i.unit_price_net !== '' ? String(i.unit_price_net) : '',
-    unit_price_gross: i?.unit_price_gross != null && i.unit_price_gross !== '' ? String(i.unit_price_gross) : '',
-    vat_rate: normalizeVatRateForSelect(i?.vat_rate),
-  }));
+  return initialItems.map((i) => {
+    const qty = Math.max(1, Math.round(Number(i?.quantity)) || 1);
+    const storedGross = Number(i?.gross_total);
+    const storedNet = Number(i?.net_total);
+    let priceMode = null;
+    if (i?.price_mode === 'gross' || i?.price_mode === 'net') {
+      priceMode = i.price_mode;
+    }
+
+    let unitPriceGross =
+      i?.unit_price_gross != null && i.unit_price_gross !== ''
+        ? String(i.unit_price_gross)
+        : '';
+    let unitPriceNet =
+      i?.unit_price_net != null && i.unit_price_net !== ''
+        ? String(i.unit_price_net)
+        : '';
+
+    // Legacy (mode unknown): reconstruct edit basis from stored line totals only —
+    // not from warehouse assumptions. Prefer gross unit when qty × unitGross == gross_total.
+    if (!priceMode && Number.isFinite(storedGross) && qty > 0) {
+      const derivedGross = roundMoney(storedGross / qty);
+      if (roundMoney(derivedGross * qty) === roundMoney(storedGross)) {
+        priceMode = 'gross';
+        unitPriceGross = derivedGross.toFixed(2);
+      }
+    }
+    if (!priceMode) {
+      priceMode = 'net';
+    }
+
+    return {
+      name: String(i?.name ?? ''),
+      isbn: i?.isbn != null ? String(i.isbn) : '',
+      quantity: String(qty),
+      unit: String(i?.unit || 'szt.'),
+      price_mode: priceMode,
+      unit_price_net: unitPriceNet,
+      unit_price_gross: unitPriceGross,
+      vat_rate: normalizeVatRateForSelect(i?.vat_rate),
+      // Keep stored totals for display until user edits (legacy reopen safety).
+      _stored_net: Number.isFinite(storedNet) ? storedNet.toFixed(2) : null,
+      _stored_vat: i?.vat_total != null ? String(i.vat_total) : null,
+      _stored_gross: Number.isFinite(storedGross) ? storedGross.toFixed(2) : null,
+    };
+  });
 }
 
 function roundMoney(value) {

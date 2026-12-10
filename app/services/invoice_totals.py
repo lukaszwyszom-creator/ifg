@@ -17,6 +17,20 @@ def _q(value: Decimal) -> Decimal:
     return value.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
+def _normalize_price_mode(raw: object) -> str | None:
+    """Return net|gross|None. None = legacy/unknown (do not invent)."""
+    if raw is None:
+        return None
+    text = str(raw).strip().lower()
+    if text in ("", "null", "none", "unknown", "legacy"):
+        return None
+    if text == "gross":
+        return "gross"
+    if text == "net":
+        return "net"
+    return None
+
+
 class InvoiceTotalsCalculator:
     """Pure-functions: brak dostępu do DB, brak stanu."""
 
@@ -62,8 +76,28 @@ class InvoiceTotalsCalculator:
         return unit_price_net, net_total, vat_total, gross_total
 
     @staticmethod
-    def build_items(raw_items: list[dict]) -> list[InvoiceItem]:
+    def _legacy_inputs_match_existing(
+        *,
+        existing: InvoiceItem,
+        quantity: Decimal,
+        vat_rate: Decimal,
+        unit_price_net: Decimal,
+    ) -> bool:
+        """Unchanged reopen of legacy line: same qty/VAT/unit net → keep stored amounts."""
+        return (
+            _q(existing.quantity) == _q(quantity)
+            and _q(existing.vat_rate) == _q(vat_rate)
+            and _q(existing.unit_price_net) == _q(unit_price_net)
+        )
+
+    @staticmethod
+    def build_items(
+        raw_items: list[dict],
+        *,
+        existing_items: list[InvoiceItem] | None = None,
+    ) -> list[InvoiceItem]:
         items: list[InvoiceItem] = []
+        existing = list(existing_items or [])
 
         for idx, raw in enumerate(raw_items):
             name = raw["name"].strip()
@@ -74,7 +108,7 @@ class InvoiceTotalsCalculator:
 
             quantity = Decimal(str(raw["quantity"]))
             vat_rate = Decimal(str(raw["vat_rate"]))
-            price_mode = str(raw.get("price_mode") or "net").lower()
+            price_mode = _normalize_price_mode(raw.get("price_mode"))
 
             if quantity <= 0:
                 raise InvalidInvoiceError(
@@ -90,7 +124,61 @@ class InvoiceTotalsCalculator:
                 )
 
             unit_price_net = Decimal(str(raw.get("unit_price_net") or 0))
-            unit_price_gross = Decimal(str(raw.get("unit_price_gross") or 0))
+            unit_price_gross_raw = raw.get("unit_price_gross")
+            unit_price_gross = (
+                Decimal(str(unit_price_gross_raw))
+                if unit_price_gross_raw not in (None, "")
+                else Decimal("0")
+            )
+
+            existing_item = existing[idx] if idx < len(existing) else None
+
+            # Legacy / unknown mode: preserve stored amounts when reopen inputs match.
+            if price_mode is None and existing_item is not None:
+                if InvoiceTotalsCalculator._legacy_inputs_match_existing(
+                    existing=existing_item,
+                    quantity=quantity,
+                    vat_rate=vat_rate,
+                    unit_price_net=unit_price_net
+                    if unit_price_net > 0
+                    else existing_item.unit_price_net,
+                ):
+                    items.append(
+                        InvoiceItem(
+                            id=existing_item.id,
+                            name=name,
+                            quantity=existing_item.quantity,
+                            unit=raw.get("unit", existing_item.unit or "szt."),
+                            unit_price_net=existing_item.unit_price_net,
+                            vat_rate=existing_item.vat_rate,
+                            net_total=existing_item.net_total,
+                            vat_total=existing_item.vat_total,
+                            gross_total=existing_item.gross_total,
+                            sort_order=idx + 1,
+                            isbn=raw.get("isbn") or existing_item.isbn,
+                            price_mode=existing_item.price_mode,
+                            unit_price_gross=existing_item.unit_price_gross,
+                            vat_amount_pln=existing_item.vat_amount_pln,
+                        )
+                    )
+                    continue
+                # Qty/price changed without explicit mode: prefer gross basis from stored totals.
+                if existing_item.quantity > 0 and existing_item.gross_total > 0:
+                    derived_unit_gross = _q(
+                        existing_item.gross_total / existing_item.quantity
+                    )
+                    if _q(derived_unit_gross * existing_item.quantity) == _q(
+                        existing_item.gross_total
+                    ):
+                        price_mode = "gross"
+                        unit_price_gross = derived_unit_gross
+                    else:
+                        price_mode = "net"
+                else:
+                    price_mode = "net"
+
+            if price_mode is None:
+                price_mode = "net"
 
             if price_mode == "gross":
                 if unit_price_gross <= Decimal("0") and unit_price_net > Decimal("0"):
@@ -104,6 +192,50 @@ class InvoiceTotalsCalculator:
                     f"Pozycja {idx + 1}: cena jednostkowa nie może być ujemna."
                 )
 
+            # Explicit unchanged save with known mode: keep amounts if calc inputs identical.
+            if (
+                existing_item is not None
+                and existing_item.price_mode == price_mode
+                and _q(existing_item.quantity) == _q(quantity)
+                and _q(existing_item.vat_rate) == _q(vat_rate)
+            ):
+                same_basis = False
+                if price_mode == "gross":
+                    prev_gross = existing_item.unit_price_gross
+                    if prev_gross is None and existing_item.quantity > 0:
+                        prev_gross = _q(
+                            existing_item.gross_total / existing_item.quantity
+                        )
+                    same_basis = prev_gross is not None and _q(prev_gross) == _q(
+                        unit_price_gross
+                    )
+                else:
+                    same_basis = _q(existing_item.unit_price_net) == _q(unit_price_net)
+                if same_basis:
+                    items.append(
+                        InvoiceItem(
+                            id=existing_item.id,
+                            name=name,
+                            quantity=existing_item.quantity,
+                            unit=raw.get("unit", existing_item.unit or "szt."),
+                            unit_price_net=existing_item.unit_price_net,
+                            vat_rate=existing_item.vat_rate,
+                            net_total=existing_item.net_total,
+                            vat_total=existing_item.vat_total,
+                            gross_total=existing_item.gross_total,
+                            sort_order=idx + 1,
+                            isbn=raw.get("isbn") or existing_item.isbn,
+                            price_mode=price_mode,
+                            unit_price_gross=(
+                                unit_price_gross
+                                if price_mode == "gross"
+                                else existing_item.unit_price_gross
+                            ),
+                            vat_amount_pln=existing_item.vat_amount_pln,
+                        )
+                    )
+                    continue
+
             stored_unit_net, net_total, vat_total, gross_total = (
                 InvoiceTotalsCalculator.calculate_line_amounts(
                     quantity=quantity,
@@ -116,6 +248,7 @@ class InvoiceTotalsCalculator:
 
             items.append(
                 InvoiceItem(
+                    id=existing_item.id if existing_item is not None else None,
                     name=name,
                     quantity=quantity,
                     unit=raw.get("unit", "szt."),
@@ -126,6 +259,10 @@ class InvoiceTotalsCalculator:
                     gross_total=gross_total,
                     sort_order=idx + 1,
                     isbn=raw.get("isbn") or None,
+                    price_mode=price_mode,
+                    unit_price_gross=(
+                        _q(unit_price_gross) if price_mode == "gross" else None
+                    ),
                 )
             )
 
