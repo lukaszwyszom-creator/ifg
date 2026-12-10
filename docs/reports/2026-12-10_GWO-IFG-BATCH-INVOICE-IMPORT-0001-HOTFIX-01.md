@@ -40,8 +40,15 @@ Metryki: `e2e-report.json`.
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
 
 `PRODUCTION_VERIFIED` dopiero po akceptacji użytkownika.
+
+## Deploy
+
+- PR: https://github.com/lukaszwyszom-creator/ifg/pull/38 (MERGED)
+- Merge commit: `03ad4f4`
+- `bash scripts/deploy-ds723.sh` (bez SKIP_TESTS) — OK, health `status: ok`
+
