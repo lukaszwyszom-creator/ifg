@@ -94,6 +94,8 @@ class InvoiceImportRowORM(Base):
         UUID(as_uuid=True), ForeignKey("invoices.id"), nullable=True
     )
     validation_messages_json: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # Snapshot pól zmienianych przez merge — wymagany do wiernego Rozłącz
+    pre_merge_snapshot_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     raw_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

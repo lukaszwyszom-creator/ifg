@@ -81,9 +81,11 @@ class ImportRowResponse(BaseModel):
     buyer_id: UUID | None = None
     invoice_id: UUID | None = None
     validation_messages: list[str] = Field(default_factory=list)
+    has_pre_merge_snapshot: bool = False
+    buyer_address: str | None = None
 
     @classmethod
-    def from_orm_row(cls, row: Any) -> ImportRowResponse:
+    def from_orm_row(cls, row: Any, *, buyer_address: str | None = None) -> ImportRowResponse:
         return cls(
             id=row.id,
             source_row_number=row.source_row_number,
@@ -108,6 +110,8 @@ class ImportRowResponse(BaseModel):
             buyer_id=row.buyer_id,
             invoice_id=row.invoice_id,
             validation_messages=list(row.validation_messages_json or []),
+            has_pre_merge_snapshot=bool(row.pre_merge_snapshot_json),
+            buyer_address=buyer_address,
         )
 
 
@@ -129,11 +133,21 @@ class ImportBatchResponse(BaseModel):
 
     @classmethod
     def from_orm(
-        cls, batch: Any, *, include_rows: bool = True
+        cls,
+        batch: Any,
+        *,
+        include_rows: bool = True,
+        row_buyer_addresses: dict[str, str] | None = None,
     ) -> ImportBatchResponse:
         rows = []
         if include_rows:
-            rows = [ImportRowResponse.from_orm_row(r) for r in (batch.rows or [])]
+            addr_map = row_buyer_addresses or {}
+            rows = [
+                ImportRowResponse.from_orm_row(
+                    r, buyer_address=addr_map.get(str(r.id))
+                )
+                for r in (batch.rows or [])
+            ]
         return cls(
             id=batch.id,
             public_id=batch.public_id,

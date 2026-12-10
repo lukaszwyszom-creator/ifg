@@ -419,16 +419,23 @@ def test_merge_conflict_requires_resolution(db, actor):
     # Nazwa MUSI pochodzić z kontrahenta IFG, nie z free-text FE
     assert all(r.contractor_name == "Parafia Fraczki" for r in merged)
     assert all(r.buyer_id is not None for r in merged)
+    assert all(r.pre_merge_snapshot_json for r in merged)
     summary = after.validation_summary_json
     assert summary["counts"]["partition_ok"] is True
     assert summary["counts"]["accounted"] == summary["counts"]["total"]
-    # unmerge before commit
+    # unmerge restores payment/due/nip from snapshot
+    before_jes = rows[0]
+    before_fra = rows[1]
     after_un = svc.unmerge_rows(batch.id, group)
-    assert all(
-        r.merge_group_id is None
-        for r in after_un.rows
-        if r.id in {rows[0].id, rows[1].id}
-    )
+    jes = next(r for r in after_un.rows if r.id == before_jes.id)
+    fra = next(r for r in after_un.rows if r.id == before_fra.id)
+    assert jes.merge_group_id is None and fra.merge_group_id is None
+    assert jes.payment_method == "transfer"
+    assert jes.due_date == date(2026, 12, 24)
+    assert jes.nip is None
+    assert fra.payment_method == "cash"
+    assert fra.due_date == date(2026, 12, 10)
+    assert fra.nip == "7393417426"
 
 
 def test_commit_blocked_with_unresolved_no_accounting_write(db, actor):
@@ -701,3 +708,101 @@ def test_duplicate_detection_ignores_issue_date_distance(db, actor):
     dup_rows = [r for r in batch.rows if r.status == ROW_POTENTIAL_DUPLICATE]
     assert any(r.nip == "5250000002" for r in dup_rows)
     assert any("FV/OLD/2020" in m for r in dup_rows for m in (r.validation_messages_json or []))
+
+
+def test_buyer_identity_overwrites_xls_name_on_nip_resolve(db, actor):
+    """HOTFIX-04: NIP z kartoteki nie może zostawić nazwy z XLS (Św. Marcin vs Frączki)."""
+    item = _seed_catalog_and_buyers(db)
+    db.add(
+        ContractorORM(
+            nip="7393417426",
+            name="Parafia Fraczki IFG",
+            source="manual",
+            street="ul. Kościelna",
+            building_no="26",
+            postal_code="11-001",
+            city="Frączki",
+        )
+    )
+    db.flush()
+    svc = _service(db)
+    payload = (FIXTURES / "synthetic_jesionowo_fraczki.xlsx").read_bytes()
+    batch = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_jesionowo_fraczki.xlsx",
+        actor=actor,
+        series_params={
+            "warehouse_item_id": str(item.id),
+            "unit_price": "120",
+            "price_mode": "gross",
+            "vat_rate": "5",
+            "issue_date": "2026-12-10",
+            "sale_date": "2026-12-10",
+        },
+    )
+    jes = next(r for r in batch.rows if r.locality == "Jesionowo")
+    # Symuluj historyczny błąd: XLS name + NIP Frączek bez sync nazwy
+    jes.contractor_name = "Świętego Marcina z Tours"
+    jes.nip = "7393417426"
+    jes.buyer_id = None
+    db.flush()
+    svc._try_resolve_row_contractor(jes, actor)
+    assert jes.buyer_id is not None
+    assert jes.contractor_name == "Parafia Fraczki IFG"
+    assert "Marcin" not in (jes.contractor_name or "")
+
+
+def test_unmerge_without_snapshot_rejected(db, actor):
+    item = _seed_catalog_and_buyers(db)
+    svc = _service(db)
+    payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
+    batch = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_parish_series.xlsx",
+        actor=actor,
+        series_params={
+            "warehouse_item_id": str(item.id),
+            "unit_price": "120",
+            "price_mode": "gross",
+            "vat_rate": "5",
+            "issue_date": "2026-12-10",
+            "sale_date": "2026-12-10",
+        },
+    )
+    ready = [r for r in batch.rows if r.status == ROW_READY and r.included][:2]
+    assert len(ready) >= 2
+    gid = __import__("uuid").uuid4()
+    for r in ready:
+        r.merge_group_id = gid
+        r.pre_merge_snapshot_json = None
+    db.flush()
+    with pytest.raises(ValidationError) as ei:
+        svc.unmerge_rows(batch.id, gid)
+    assert ei.value.details.get("reason") == "missing_pre_merge_snapshot"
+
+
+def test_load_canonical_syncs_stale_buyer_name(db, actor):
+    item = _seed_catalog_and_buyers(db)
+    buyer = db.execute(select(ContractorORM).where(ContractorORM.nip == "5250000001")).scalar_one()
+    svc = _service(db)
+    payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
+    batch = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_parish_series.xlsx",
+        actor=actor,
+        series_params={
+            "warehouse_item_id": str(item.id),
+            "unit_price": "120",
+            "price_mode": "gross",
+            "vat_rate": "5",
+            "issue_date": "2026-12-10",
+            "sale_date": "2026-12-10",
+        },
+    )
+    row = next(r for r in batch.rows if r.nip == "5250000001")
+    row.buyer_id = buyer.id
+    row.contractor_name = "Świętego Marcina z Tours"
+    db.flush()
+    loaded = svc.load_canonical_batch(batch.id)
+    fixed = next(r for r in loaded.rows if r.id == row.id)
+    assert fixed.contractor_name == buyer.name
