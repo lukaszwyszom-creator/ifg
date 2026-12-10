@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoiceBatchesApi } from '../../api/invoiceBatches';
 import { warehouseItemsApi } from '../../api/warehouseItems';
 import { invoicesApi } from '../../api/invoices';
+import { formatAmountNeutral } from '../../utils/amountFormatting';
 import styles from './BatchInvoiceWizard.module.css';
 
 const STATUS_LABEL = {
@@ -9,7 +10,8 @@ const STATUS_LABEL = {
   needs_input: 'Do uzupełnienia',
   amount_mismatch: 'Rozbieżność kwot',
   potential_duplicate: 'Potencjalny duplikat',
-  skipped: 'Pominięty',
+  skipped: 'Bez faktury (FV)',
+  technical: 'Techniczny',
   error: 'Błąd',
 };
 
@@ -19,8 +21,16 @@ const STATUS_CLASS = {
   amount_mismatch: styles.statusMismatch,
   potential_duplicate: styles.statusDup,
   skipped: styles.statusSkip,
+  technical: styles.statusSkip,
   error: styles.statusError,
 };
+
+const UNRESOLVED = new Set([
+  'needs_input',
+  'amount_mismatch',
+  'potential_duplicate',
+  'error',
+]);
 
 function todayISO() {
   const d = new Date();
@@ -28,10 +38,55 @@ function todayISO() {
 }
 
 function errMessage(err) {
-  const detail = err?.response?.data?.detail;
+  const data = err?.response?.data;
+  const apiMsg = data?.error?.message;
+  if (typeof apiMsg === 'string' && apiMsg.trim()) return apiMsg;
+  const detail = data?.detail;
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail)) return detail.map((x) => x.msg || JSON.stringify(x)).join('; ');
-  return err?.message || 'Nieznany błąd';
+  const raw = err?.message || '';
+  if (/request failed with status code/i.test(raw)) {
+    const code = err?.response?.status;
+    if (code === 422) {
+      return 'Nie można wykonać operacji — dane wymagają poprawy lub uzgodnienia (walidacja).';
+    }
+    return `Operacja nie powiodła się (HTTP ${code || '?'}).`;
+  }
+  return raw || 'Nieznany błąd';
+}
+
+function mergeConflictDetails(err) {
+  return err?.response?.data?.error?.details || null;
+}
+
+function formatQty(value) {
+  if (value == null || value === '') return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  if (Number.isInteger(n) || Math.abs(n - Math.round(n)) < 1e-9) {
+    return String(Math.round(n));
+  }
+  return String(value).replace('.', ',');
+}
+
+function formatMoney(value) {
+  if (value == null || value === '') return '—';
+  return formatAmountNeutral(value);
+}
+
+function remainingOf(row) {
+  const gross = Number(row.computed_gross ?? row.excel_gross ?? 0);
+  const paid = Number(row.amount_paid ?? 0);
+  if (!Number.isFinite(gross)) return null;
+  return gross - (Number.isFinite(paid) ? paid : 0);
+}
+
+function isSalesRow(row) {
+  return row.status !== 'technical';
+}
+
+function isExplicitlyExcluded(row) {
+  return !row.included && row.status !== 'skipped' && row.status !== 'technical';
 }
 
 /**
@@ -42,10 +97,10 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   const [catalog, setCatalog] = useState([]);
   const [history, setHistory] = useState([]);
   const [itemId, setItemId] = useState('');
-  const [unit, setUnit] = useState('szt');
+  const [unit, setUnit] = useState('');
   const [unitPrice, setUnitPrice] = useState('');
-  const [priceMode, setPriceMode] = useState('gross');
-  const [vatRate, setVatRate] = useState('5');
+  const [priceMode, setPriceMode] = useState('net');
+  const [vatRate, setVatRate] = useState('');
   const [issueDate, setIssueDate] = useState(todayISO());
   const [saleDate, setSaleDate] = useState(todayISO());
   const [file, setFile] = useState(null);
@@ -56,6 +111,15 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [statusFilter, setStatusFilter] = useState('active'); // active | all | ready | unresolved | excluded | no_invoice
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeRows, setMergeRows] = useState([]);
+  const [mergeForm, setMergeForm] = useState({
+    nip: '',
+    contractor_name: '',
+    payment_method: 'transfer',
+    due_date: todayISO(),
+  });
 
   const selectedItem = useMemo(
     () => catalog.find((c) => String(c.id) === String(itemId)),
@@ -79,11 +143,27 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     setError('');
     setInfo('');
     setSelected(new Set());
+    setItemId('');
+    setUnit('');
+    setUnitPrice('');
+    setPriceMode('net');
+    setVatRate('');
+    setFile(null);
+    setSheets([]);
+    setSheetName('');
+    setStatusFilter('active');
+    setMergeOpen(false);
     loadMeta().catch((e) => setError(errMessage(e)));
   }, [open, loadMeta]);
 
   useEffect(() => {
-    if (!selectedItem) return;
+    if (!selectedItem) {
+      setUnit('');
+      setUnitPrice('');
+      setVatRate('');
+      setPriceMode('net');
+      return;
+    }
     setUnit(selectedItem.unit || 'szt');
     const mode = selectedItem.suggested_sale_price_mode || 'net';
     setPriceMode(mode === 'gross' ? 'gross' : 'net');
@@ -91,9 +171,51 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
       mode === 'gross'
         ? selectedItem.suggested_sale_price
         : selectedItem.default_price_net ?? selectedItem.suggested_sale_price;
-    if (price != null) setUnitPrice(String(price));
-    if (selectedItem.vat_rate != null) setVatRate(String(selectedItem.vat_rate));
+    setUnitPrice(price != null && price !== '' ? String(price) : '');
+    setVatRate(selectedItem.vat_rate != null ? String(selectedItem.vat_rate) : '');
   }, [selectedItem]);
+
+  const canGoValidate = Boolean(
+    itemId &&
+      file &&
+      unit &&
+      unitPrice &&
+      Number(unitPrice) > 0 &&
+      vatRate !== '' &&
+      Number.isFinite(Number(vatRate)) &&
+      issueDate &&
+      saleDate &&
+      (sheets.length <= 1 || sheetName)
+  );
+
+  const summary = batch?.validation_summary || {};
+  const counts = summary.counts || {};
+  const totals = summary.totals || {};
+  const unresolvedCount = Number(counts.unresolved || 0);
+  const canCommit =
+    Boolean(summary.can_commit) &&
+    unresolvedCount === 0 &&
+    Number(counts.ready || 0) > 0;
+
+  const visibleRows = useMemo(() => {
+    const rows = (batch?.rows || []).filter(isSalesRow);
+    switch (statusFilter) {
+      case 'ready':
+        return rows.filter((r) => r.status === 'ready' && r.included);
+      case 'unresolved':
+        return rows.filter((r) => r.included && UNRESOLVED.has(r.status));
+      case 'excluded':
+        return rows.filter(isExplicitlyExcluded);
+      case 'no_invoice':
+        return rows.filter((r) => r.status === 'skipped');
+      case 'all':
+        return rows;
+      case 'active':
+      default:
+        // domyślnie ukryj „bez faktury” i techniczne (już odfiltrowane)
+        return rows.filter((r) => r.status !== 'skipped');
+    }
+  }, [batch, statusFilter]);
 
   if (!open) return null;
 
@@ -101,6 +223,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     setFile(f);
     setSheets([]);
     setSheetName('');
+    setError('');
     if (!f) return;
     try {
       const infoResp = await invoiceBatchesApi.inspect(f);
@@ -113,11 +236,13 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
 
   async function goValidate() {
     setError('');
+    setInfo('');
+    if (!canGoValidate) {
+      setError('Wybierz towar z kartoteki, plik oraz uzupełnij poprawne parametry serii.');
+      return;
+    }
     setBusy(true);
     try {
-      if (!file) throw new Error('Wybierz plik XLS/XLSX.');
-      if (!itemId) throw new Error('Wybierz towar z kartoteki.');
-      if (!unitPrice || Number(unitPrice) <= 0) throw new Error('Podaj cenę jednostkową.');
       const created = await invoiceBatchesApi.create({
         file,
         sheetName: sheetName || undefined,
@@ -133,6 +258,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
       });
       setBatch(created);
       setStep(2);
+      setStatusFilter('active');
     } catch (e) {
       setError(errMessage(e));
     } finally {
@@ -159,18 +285,73 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     }
   }
 
-  async function mergeSelected() {
+  function openMergeDialog() {
     const ids = [...selected];
     if (ids.length < 2) {
-      setError('Zaznacz co najmniej 2 wiersze tego samego nabywcy.');
+      setError('Zaznacz co najmniej 2 rekordy sprzedaży do połączenia.');
       return;
     }
+    const rows = (batch?.rows || []).filter((r) => ids.includes(r.id));
+    setError('');
+    setMergeRows(rows);
+    const withNip = rows.find((r) => r.nip);
+    const withName = rows.find((r) => r.contractor_name);
+    setMergeForm({
+      nip: withNip?.nip || '',
+      contractor_name: withName?.contractor_name || '',
+      payment_method: rows.find((r) => r.payment_method)?.payment_method || 'transfer',
+      due_date: rows.find((r) => r.due_date)?.due_date || issueDate || todayISO(),
+    });
+    setMergeOpen(true);
+  }
+
+  async function confirmMerge() {
     setBusy(true);
     setError('');
     try {
-      await invoiceBatchesApi.merge(batch.id, ids);
+      await invoiceBatchesApi.merge(
+        batch.id,
+        mergeRows.map((r) => r.id),
+        {
+          confirm: true,
+          nip: mergeForm.nip || null,
+          contractor_name: mergeForm.contractor_name || null,
+          payment_method: mergeForm.payment_method,
+          due_date: mergeForm.due_date || null,
+        }
+      );
       setSelected(new Set());
+      setMergeOpen(false);
       await refreshBatch();
+      setInfo('Połączono rekordy — jedna faktura, osobne pozycje z dopiskami miejscowości.');
+    } catch (e) {
+      setError(errMessage(e));
+      const details = mergeConflictDetails(e);
+      if (details?.reason === 'merge_conflict') {
+        setInfo('Uzgodnij NIP, płatność i termin, a następnie zatwierdź ponownie.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function tryMergeSelected() {
+    const ids = [...selected];
+    if (ids.length < 2) {
+      setError('Zaznacz co najmniej 2 rekordy sprzedaży do połączenia.');
+      return;
+    }
+    // Zawsze otwórz okno uzgodnienia (świadome zatwierdzenie)
+    openMergeDialog();
+  }
+
+  async function unmergeGroup(groupId) {
+    setBusy(true);
+    setError('');
+    try {
+      await invoiceBatchesApi.unmerge(batch.id, groupId);
+      await refreshBatch();
+      setInfo('Cofnięto połączenie rekordów.');
     } catch (e) {
       setError(errMessage(e));
     } finally {
@@ -178,10 +359,35 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     }
   }
 
+  function goSummary() {
+    setError('');
+    setInfo('');
+    if (unresolvedCount > 0) {
+      setError(
+        `Nie można przejść do zatwierdzenia: ${unresolvedCount} nierozwiązanych rekordów. ` +
+          'Popraw dane, zaakceptuj duplikat albo świadomie wyklucz rekord.'
+      );
+      setStatusFilter('unresolved');
+      return;
+    }
+    if (!Number(counts.ready || 0)) {
+      setError('Brak rekordów gotowych do wystawienia.');
+      return;
+    }
+    setStep(3);
+  }
+
   async function commit() {
     setBusy(true);
     setError('');
     setInfo('');
+    if (!canCommit) {
+      setError(
+        'Seria nie jest w pełni zwalidowana — usuń nierozwiązane rekordy przed utworzeniem faktur.'
+      );
+      setBusy(false);
+      return;
+    }
     try {
       const committed = await invoiceBatchesApi.commit(batch.id);
       setBatch(committed);
@@ -211,12 +417,12 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
-  const summary = batch?.validation_summary || {};
-  const counts = summary.counts || {};
-  const totals = summary.totals || {};
-
   const dialogWidthClass =
     step === 2 ? styles.dialogWide : step === 3 ? styles.dialogSummary : styles.dialogCompact;
+
+  const mergePreviewQty = mergeRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
+  const mergePreviewGross = mergeRows.reduce((s, r) => s + Number(r.computed_gross || 0), 0);
+  const mergePreviewPaid = mergeRows.reduce((s, r) => s + Number(r.amount_paid || 0), 0);
 
   return (
     <div className={styles.backdrop} role="presentation" onClick={onClose}>
@@ -246,7 +452,11 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
         </div>
 
         <div className={styles.body}>
-          {error && <div className={styles.error} role="alert">{error}</div>}
+          {error && (
+            <div className={styles.error} role="alert">
+              {error}
+            </div>
+          )}
           {info && <div className={styles.warn}>{info}</div>}
 
           {step === 1 && (
@@ -265,20 +475,25 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 </label>
                 <label className={styles.field}>
                   <span>Jednostka</span>
-                  <input value={unit} onChange={(e) => setUnit(e.target.value)} />
+                  <input value={unit} onChange={(e) => setUnit(e.target.value)} disabled={!itemId} />
                 </label>
                 <label className={styles.field}>
-                  <span>Cena jednostkowa (wspólna)</span>
+                  <span>Cena jednostkowa (z kartoteki)</span>
                   <input
                     type="number"
                     step="0.01"
                     value={unitPrice}
                     onChange={(e) => setUnitPrice(e.target.value)}
+                    disabled={!itemId}
                   />
                 </label>
                 <label className={styles.field}>
                   <span>Tryb NETTO/BRUTTO</span>
-                  <select value={priceMode} onChange={(e) => setPriceMode(e.target.value)}>
+                  <select
+                    value={priceMode}
+                    onChange={(e) => setPriceMode(e.target.value)}
+                    disabled={!itemId}
+                  >
                     <option value="gross">BRUTTO</option>
                     <option value="net">NETTO</option>
                   </select>
@@ -290,6 +505,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                     step="0.01"
                     value={vatRate}
                     onChange={(e) => setVatRate(e.target.value)}
+                    disabled={!itemId}
                   />
                 </label>
                 <label className={styles.field}>
@@ -354,6 +570,8 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                             const b = await invoiceBatchesApi.get(h.id);
                             setBatch(b);
                             setStep(2);
+                            setError('');
+                            setInfo('');
                           }}
                         >
                           Wznów
@@ -369,28 +587,63 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
           {step === 2 && batch && (
             <>
               <div className={styles.summaryBox}>
-                <div className={styles.summaryItem}>
-                  Wszystkie
-                  <strong>{counts.total ?? batch.rows?.length ?? 0}</strong>
-                </div>
-                <div className={styles.summaryItem}>
+                <button
+                  type="button"
+                  className={`${styles.summaryItem} ${styles.summaryClickable}`}
+                  onClick={() => setStatusFilter('all')}
+                >
+                  Sprzedażowe
+                  <strong>{counts.total ?? 0}</strong>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.summaryItem} ${styles.summaryClickable}`}
+                  onClick={() => setStatusFilter('ready')}
+                >
                   Gotowe
                   <strong>{counts.ready ?? 0}</strong>
-                </div>
-                <div className={styles.summaryItem}>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.summaryItem} ${styles.summaryClickable} ${
+                    unresolvedCount ? styles.summaryAlert : ''
+                  }`}
+                  onClick={() => setStatusFilter('unresolved')}
+                >
                   Do poprawy
-                  <strong>
-                    {(counts.needs_input || 0) +
-                      (counts.amount_mismatch || 0) +
-                      (counts.potential_duplicate || 0) +
-                      (counts.error || 0)}
-                  </strong>
-                </div>
-                <div className={styles.summaryItem}>
-                  Pominięte
-                  <strong>{counts.skipped ?? 0}</strong>
-                </div>
+                  <strong>{unresolvedCount}</strong>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.summaryItem} ${styles.summaryClickable}`}
+                  onClick={() => setStatusFilter('no_invoice')}
+                >
+                  Bez faktury
+                  <strong>{counts.no_invoice_needed ?? 0}</strong>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.summaryItem} ${styles.summaryClickable}`}
+                  onClick={() => setStatusFilter('excluded')}
+                >
+                  Wykluczone
+                  <strong>{counts.excluded ?? 0}</strong>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.summaryItem} ${styles.summaryClickable}`}
+                  onClick={() => setStatusFilter('active')}
+                >
+                  Widok roboczy
+                  <strong>{statusFilter === 'active' ? '●' : '○'}</strong>
+                </button>
               </div>
+
+              {(counts.technical || 0) > 0 && (
+                <div className={styles.subtitle}>
+                  Wiersze techniczne arkusza (np. RAZEM): {counts.technical} — nie są rekordami sprzedaży.
+                </div>
+              )}
 
               <div className={styles.tableWrap}>
                 <table className={styles.table}>
@@ -399,146 +652,189 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                       <th />
                       <th>#</th>
                       <th>Miejscowość</th>
-                      <th>Kontrahent</th>
-                      <th>NIP</th>
+                      <th className={styles.colContractor}>Kontrahent</th>
+                      <th className={styles.colNip}>NIP</th>
                       <th>Ilość</th>
                       <th>Brutto Excel</th>
                       <th>Brutto IFG</th>
-                      <th>Płatność</th>
                       <th>Wpłata</th>
+                      <th>Pozostało</th>
+                      <th>Płatność</th>
                       <th>Termin</th>
                       <th>Status</th>
                       <th />
                     </tr>
                   </thead>
                   <tbody>
-                    {(batch.rows || []).map((row) => (
-                      <tr key={row.id}>
-                        <td>
-                          {row.status !== 'skipped' && (
+                    {visibleRows.map((row) => {
+                      const rem = remainingOf(row);
+                      const mismatch =
+                        row.status === 'amount_mismatch' ||
+                        (row.excel_gross != null &&
+                          row.computed_gross != null &&
+                          Math.abs(Number(row.excel_gross) - Number(row.computed_gross)) > 0.05);
+                      const balMismatch =
+                        row.excel_balance != null &&
+                        rem != null &&
+                        Math.abs(Number(row.excel_balance) - rem) > 0.05;
+                      return (
+                        <tr
+                          key={row.id}
+                          className={`${!row.included ? styles.rowExcluded : ''} ${
+                            mismatch || balMismatch ? styles.rowMismatch : ''
+                          }`}
+                        >
+                          <td>
+                            {row.status !== 'skipped' && (
+                              <input
+                                type="checkbox"
+                                checked={selected.has(row.id)}
+                                onChange={(e) => {
+                                  const next = new Set(selected);
+                                  if (e.target.checked) next.add(row.id);
+                                  else next.delete(row.id);
+                                  setSelected(next);
+                                }}
+                              />
+                            )}
+                          </td>
+                          <td>{row.source_row_number}</td>
+                          <td>
                             <input
-                              type="checkbox"
-                              checked={selected.has(row.id)}
-                              onChange={(e) => {
-                                const next = new Set(selected);
-                                if (e.target.checked) next.add(row.id);
-                                else next.delete(row.id);
-                                setSelected(next);
+                              defaultValue={row.locality || ''}
+                              onBlur={(e) => {
+                                if (e.target.value !== (row.locality || '')) {
+                                  patchRow(row.id, { locality: e.target.value });
+                                }
                               }}
                             />
-                          )}
-                        </td>
-                        <td>{row.source_row_number}</td>
-                        <td>
-                          <input
-                            defaultValue={row.locality || ''}
-                            onBlur={(e) => {
-                              if (e.target.value !== (row.locality || '')) {
-                                patchRow(row.id, { locality: e.target.value });
-                              }
-                            }}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            defaultValue={row.contractor_name || ''}
-                            onBlur={(e) => {
-                              if (e.target.value !== (row.contractor_name || '')) {
-                                patchRow(row.id, { contractor_name: e.target.value });
-                              }
-                            }}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            defaultValue={row.nip || ''}
-                            onBlur={(e) => {
-                              if (e.target.value !== (row.nip || '')) {
-                                patchRow(row.id, { nip: e.target.value });
-                              }
-                            }}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            type="number"
-                            defaultValue={row.quantity ?? ''}
-                            onBlur={(e) => {
-                              const v = e.target.value;
-                              if (String(v) !== String(row.quantity ?? '')) {
-                                patchRow(row.id, { quantity: v === '' ? null : v });
-                              }
-                            }}
-                          />
-                        </td>
-                        <td>{row.excel_gross ?? '—'}</td>
-                        <td>{row.computed_gross ?? '—'}</td>
-                        <td>
-                          <select
-                            defaultValue={row.payment_method || ''}
-                            onChange={(e) =>
-                              patchRow(row.id, { payment_method: e.target.value || null })
-                            }
-                          >
-                            <option value="">—</option>
-                            <option value="cash">gotówka</option>
-                            <option value="transfer">przelew</option>
-                          </select>
-                        </td>
-                        <td>
-                          <input
-                            type="number"
-                            step="0.01"
-                            defaultValue={row.amount_paid ?? 0}
-                            onBlur={(e) => {
-                              if (String(e.target.value) !== String(row.amount_paid ?? 0)) {
-                                patchRow(row.id, { amount_paid: e.target.value });
-                              }
-                            }}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            type="date"
-                            defaultValue={row.due_date || ''}
-                            onChange={(e) =>
-                              patchRow(row.id, { due_date: e.target.value || null })
-                            }
-                          />
-                        </td>
-                        <td className={STATUS_CLASS[row.status] || ''}>
-                          {STATUS_LABEL[row.status] || row.status}
-                          {row.validation_messages?.length > 0 && (
-                            <div className={styles.subtitle}>{row.validation_messages[0]}</div>
-                          )}
-                        </td>
-                        <td>
-                          {row.status === 'potential_duplicate' && (
-                            <button
-                              type="button"
-                              className={styles.rowAction}
-                              onClick={() =>
-                                invoiceBatchesApi
-                                  .acknowledgeDuplicate(batch.id, row.id)
-                                  .then(refreshBatch)
-                                  .catch((e) => setError(errMessage(e)))
+                          </td>
+                          <td className={styles.colContractor} title={row.contractor_name || ''}>
+                            <input
+                              defaultValue={row.contractor_name || ''}
+                              title={row.contractor_name || ''}
+                              onBlur={(e) => {
+                                if (e.target.value !== (row.contractor_name || '')) {
+                                  patchRow(row.id, { contractor_name: e.target.value });
+                                }
+                              }}
+                            />
+                          </td>
+                          <td className={styles.colNip}>
+                            <input
+                              className={styles.nipInput}
+                              defaultValue={row.nip || ''}
+                              maxLength={10}
+                              onBlur={(e) => {
+                                if (e.target.value !== (row.nip || '')) {
+                                  patchRow(row.id, { nip: e.target.value });
+                                }
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              defaultValue={row.quantity ?? ''}
+                              onBlur={(e) => {
+                                const v = e.target.value;
+                                if (String(v) !== String(row.quantity ?? '')) {
+                                  patchRow(row.id, { quantity: v === '' ? null : v });
+                                }
+                              }}
+                            />
+                            <div className={styles.cellHint}>{formatQty(row.quantity)}</div>
+                          </td>
+                          <td className={mismatch ? styles.cellWarn : ''}>
+                            {formatMoney(row.excel_gross)}
+                          </td>
+                          <td className={mismatch ? styles.cellWarn : ''}>
+                            {formatMoney(row.computed_gross)}
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              step="0.01"
+                              defaultValue={row.amount_paid ?? 0}
+                              onBlur={(e) => {
+                                if (String(e.target.value) !== String(row.amount_paid ?? 0)) {
+                                  patchRow(row.id, { amount_paid: e.target.value });
+                                }
+                              }}
+                            />
+                          </td>
+                          <td className={balMismatch ? styles.cellWarn : ''}>
+                            {formatMoney(rem)}
+                          </td>
+                          <td>
+                            <select
+                              defaultValue={row.payment_method || ''}
+                              onChange={(e) =>
+                                patchRow(row.id, { payment_method: e.target.value || null })
                               }
                             >
-                              Akceptuj
-                            </button>
-                          )}
-                          {row.status !== 'skipped' && (
-                            <button
-                              type="button"
-                              className={styles.rowAction}
-                              onClick={() => patchRow(row.id, { included: !row.included })}
-                            >
-                              {row.included ? 'Wyłącz' : 'Włącz'}
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                              <option value="">—</option>
+                              <option value="cash">gotówka</option>
+                              <option value="transfer">przelew</option>
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              type="date"
+                              defaultValue={row.due_date || ''}
+                              onChange={(e) =>
+                                patchRow(row.id, { due_date: e.target.value || null })
+                              }
+                            />
+                          </td>
+                          <td className={STATUS_CLASS[row.status] || ''}>
+                            {STATUS_LABEL[row.status] || row.status}
+                            {row.merge_group_id && (
+                              <div className={styles.subtitle}>
+                                Połączone{' '}
+                                <button
+                                  type="button"
+                                  className={styles.rowAction}
+                                  onClick={() => unmergeGroup(row.merge_group_id)}
+                                >
+                                  Cofnij
+                                </button>
+                              </div>
+                            )}
+                            {row.validation_messages?.length > 0 && (
+                              <div className={styles.subtitle} title={row.validation_messages.join(' | ')}>
+                                {row.validation_messages[0]}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            {row.status === 'potential_duplicate' && (
+                              <button
+                                type="button"
+                                className={styles.rowAction}
+                                onClick={() =>
+                                  invoiceBatchesApi
+                                    .acknowledgeDuplicate(batch.id, row.id)
+                                    .then(refreshBatch)
+                                    .catch((e) => setError(errMessage(e)))
+                                }
+                              >
+                                Akceptuj duplikat
+                              </button>
+                            )}
+                            {row.status !== 'skipped' && (
+                              <button
+                                type="button"
+                                className={styles.rowAction}
+                                onClick={() => patchRow(row.id, { included: !row.included })}
+                              >
+                                {row.included ? 'Wyklucz' : 'Przywróć'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -551,38 +847,77 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 Faktury zostaną zapisane w IFG ze statusem READY_FOR_SUBMISSION.
                 <strong> Nie będą wysłane do KSeF.</strong>
               </div>
+              {unresolvedCount > 0 && (
+                <div className={styles.error} role="alert">
+                  Pozostaje {unresolvedCount} nierozwiązanych rekordów — zatwierdzenie zablokowane.
+                </div>
+              )}
               <div className={styles.summaryBox}>
                 <div className={styles.summaryItem}>
-                  Faktury (szacunek)
-                  <strong>{summary.invoice_estimate ?? '—'}</strong>
+                  Towar
+                  <strong title={selectedItem?.name || batch.series_params?.warehouse_item_id}>
+                    {(catalog.find((c) => String(c.id) === String(batch.series_params?.warehouse_item_id))
+                      ?.name || '—').slice(0, 42)}
+                  </strong>
                 </div>
                 <div className={styles.summaryItem}>
-                  Ilość
-                  <strong>{totals.quantity ?? '—'}</strong>
-                </div>
-                <div className={styles.summaryItem}>
-                  Netto
-                  <strong>{totals.net ?? '—'}</strong>
+                  Cena / tryb
+                  <strong>
+                    {formatMoney(batch.series_params?.unit_price)}{' '}
+                    {(batch.series_params?.price_mode || '').toUpperCase()}
+                  </strong>
                 </div>
                 <div className={styles.summaryItem}>
                   VAT
-                  <strong>{totals.vat ?? '—'}</strong>
+                  <strong>{batch.series_params?.vat_rate ?? '—'}%</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Faktury (dokładnie)
+                  <strong>{summary.invoice_count ?? summary.invoice_estimate ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Pozycje
+                  <strong>{totals.line_count ?? counts.ready ?? '—'}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Ilość
+                  <strong>
+                    {formatQty(totals.quantity)} {batch.series_params?.unit || ''}
+                  </strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Netto
+                  <strong>{formatMoney(totals.net)}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  VAT kwota
+                  <strong>{formatMoney(totals.vat)}</strong>
                 </div>
                 <div className={styles.summaryItem}>
                   Brutto
-                  <strong>{totals.gross ?? '—'}</strong>
+                  <strong>{formatMoney(totals.gross)}</strong>
                 </div>
                 <div className={styles.summaryItem}>
                   Wpłaty
-                  <strong>{totals.amount_paid ?? '—'}</strong>
+                  <strong>{formatMoney(totals.amount_paid)}</strong>
                 </div>
                 <div className={styles.summaryItem}>
-                  Pozostało
-                  <strong>{totals.remaining ?? '—'}</strong>
+                  Saldo
+                  <strong>{formatMoney(totals.remaining)}</strong>
                 </div>
                 <div className={styles.summaryItem}>
-                  Pominięte
-                  <strong>{counts.skipped ?? 0}</strong>
+                  Bez faktury (FV)
+                  <strong>{counts.no_invoice_needed ?? 0}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Wykluczone
+                  <strong>{counts.excluded ?? 0}</strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Nierozwiązane
+                  <strong className={unresolvedCount ? styles.cellWarn : ''}>
+                    {unresolvedCount}
+                  </strong>
                 </div>
               </div>
             </>
@@ -599,7 +934,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 <button
                   type="button"
                   className={styles.primaryBtn}
-                  disabled={busy}
+                  disabled={busy || !canGoValidate}
                   onClick={goValidate}
                 >
                   {busy ? 'Analiza…' : 'Dalej — walidacja'}
@@ -612,7 +947,10 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
               <button
                 type="button"
                 className={styles.cancelBtn}
-                onClick={() => setStep(1)}
+                onClick={() => {
+                  setStep(1);
+                  setError('');
+                }}
                 disabled={busy}
               >
                 Wstecz
@@ -621,7 +959,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 <button
                   type="button"
                   className={styles.secondaryBtn}
-                  onClick={mergeSelected}
+                  onClick={tryMergeSelected}
                   disabled={busy}
                 >
                   Połącz zaznaczone
@@ -629,8 +967,8 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 <button
                   type="button"
                   className={styles.primaryBtn}
-                  disabled={busy}
-                  onClick={() => setStep(3)}
+                  disabled={busy || unresolvedCount > 0 || !counts.ready}
+                  onClick={goSummary}
                 >
                   Dalej — podsumowanie
                 </button>
@@ -658,7 +996,10 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 <button
                   type="button"
                   className={styles.cancelBtn}
-                  onClick={() => setStep(2)}
+                  onClick={() => {
+                    setStep(2);
+                    setError('');
+                  }}
                   disabled={busy}
                 >
                   Wstecz
@@ -667,7 +1008,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   <button
                     type="button"
                     className={styles.primaryBtn}
-                    disabled={busy}
+                    disabled={busy || !canCommit}
                     onClick={commit}
                   >
                     {busy ? 'Tworzenie…' : 'Utwórz faktury'}
@@ -678,6 +1019,87 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
           )}
         </footer>
       </div>
+
+      {mergeOpen && (
+        <div className={styles.mergeBackdrop} role="presentation" onClick={() => setMergeOpen(false)}>
+          <div
+            className={styles.mergeDialog}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Uzgodnienie połączenia rekordów"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className={styles.title}>Uzgodnienie wspólnej faktury</h3>
+            <p className={styles.subtitle}>
+              Połączenie utworzy <strong>1 fakturę</strong> z <strong>{mergeRows.length} pozycjami</strong>{' '}
+              (dopiski miejscowości). Bez zatwierdzenia konfliktów łączenie jest zablokowane.
+            </p>
+            <ul className={styles.mergeList}>
+              {mergeRows.map((r) => (
+                <li key={r.id}>
+                  #{r.source_row_number} {r.locality || '—'} · {r.contractor_name || '—'} · NIP{' '}
+                  {r.nip || 'brak'} · {formatQty(r.quantity)} szt · {formatMoney(r.computed_gross)} ·{' '}
+                  {r.payment_method || '—'} · {r.due_date || '—'}
+                </li>
+              ))}
+            </ul>
+            <div className={styles.grid}>
+              <label className={styles.field}>
+                <span>Wspólny NIP nabywcy</span>
+                <input
+                  className={styles.nipInput}
+                  value={mergeForm.nip}
+                  maxLength={10}
+                  onChange={(e) => setMergeForm((f) => ({ ...f, nip: e.target.value }))}
+                />
+              </label>
+              <label className={styles.field}>
+                <span>Nazwa nabywcy</span>
+                <input
+                  value={mergeForm.contractor_name}
+                  onChange={(e) => setMergeForm((f) => ({ ...f, contractor_name: e.target.value }))}
+                />
+              </label>
+              <label className={styles.field}>
+                <span>Forma płatności</span>
+                <select
+                  value={mergeForm.payment_method}
+                  onChange={(e) => setMergeForm((f) => ({ ...f, payment_method: e.target.value }))}
+                >
+                  <option value="cash">gotówka</option>
+                  <option value="transfer">przelew</option>
+                </select>
+              </label>
+              <label className={styles.field}>
+                <span>Termin płatności</span>
+                <input
+                  type="date"
+                  value={mergeForm.due_date}
+                  onChange={(e) => setMergeForm((f) => ({ ...f, due_date: e.target.value }))}
+                />
+              </label>
+            </div>
+            <div className={styles.mergePreview}>
+              Podgląd: {mergeRows.length} poz. · ilość {formatQty(mergePreviewQty)} · brutto{' '}
+              {formatMoney(mergePreviewGross)} · wpłaty {formatMoney(mergePreviewPaid)} · pozostało{' '}
+              {formatMoney(mergePreviewGross - mergePreviewPaid)}
+            </div>
+            <div className={styles.footer}>
+              <button type="button" className={styles.cancelBtn} onClick={() => setMergeOpen(false)}>
+                Anuluj
+              </button>
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                disabled={busy || !mergeForm.nip || !mergeForm.due_date || !mergeForm.payment_method}
+                onClick={confirmMerge}
+              >
+                Zatwierdź połączenie
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -187,7 +187,10 @@ def merge_rows(
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     actor: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> dict[str, str]:
-    group_id = service.merge_rows(batch_id, body.row_ids, actor)
+    resolution = None
+    if body.resolution is not None:
+        resolution = body.resolution.model_dump(exclude_unset=True)
+    group_id = service.merge_rows(batch_id, body.row_ids, actor, resolution=resolution)
     return {"merge_group_id": str(group_id)}
 
 

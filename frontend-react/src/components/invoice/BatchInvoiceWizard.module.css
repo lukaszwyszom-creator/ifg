@@ -29,7 +29,7 @@
 }
 
 .dialogWide {
-  width: min(1180px, 100%);
+  width: min(1280px, 100%);
 }
 
 .dialogSummary {
@@ -201,9 +201,50 @@
 .table input,
 .table select {
   min-width: 72px;
-  max-width: 140px;
+  max-width: 160px;
   padding: 4px 6px;
   font-size: 0.8rem;
+}
+
+.colNip {
+  min-width: 9.5rem;
+}
+
+.nipInput {
+  min-width: 9.2rem !important;
+  max-width: 10.5rem !important;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.colContractor {
+  min-width: 12rem;
+  max-width: 18rem;
+}
+
+.colContractor input {
+  min-width: 11rem !important;
+  max-width: 17rem !important;
+  text-overflow: ellipsis;
+}
+
+.cellHint {
+  font-size: 0.7rem;
+  color: #8b949e;
+  margin-top: 2px;
+}
+
+.cellWarn {
+  color: #ffa657 !important;
+  font-weight: 650;
+}
+
+.rowMismatch td {
+  background: rgba(255, 166, 87, 0.06);
+}
+
+.rowExcluded td {
+  opacity: 0.55;
 }
 
 .statusReady { color: #3fb950; font-weight: 600; }
@@ -215,8 +256,14 @@
 
 .summaryBox {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+}
+
+@media (min-width: 900px) {
+  .summaryBox {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 720px) {
@@ -232,6 +279,22 @@
   background: #0f1218;
   color: #b8bec9;
   font-size: 0.8rem;
+  text-align: left;
+}
+
+.summaryClickable {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.summaryClickable:hover {
+  border-color: #c9a227;
+}
+
+.summaryAlert {
+  border-color: #c9a227;
+  background: rgba(201, 162, 39, 0.12);
 }
 
 .summaryItem strong {
@@ -358,4 +421,47 @@
   font-size: 0.95rem;
   color: #f5d78e;
   font-weight: 600;
+}
+
+.mergeBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.mergeDialog {
+  width: min(720px, 100%);
+  max-height: min(90vh, 900px);
+  overflow: auto;
+  background: #1a1d24;
+  color: #f3f4f6;
+  border: 1px solid #3a3f4b;
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mergeList {
+  margin: 0;
+  padding-left: 18px;
+  color: #d0d5dd;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.mergePreview {
+  border: 1px solid #c9a227;
+  background: rgba(201, 162, 39, 0.12);
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: #f5d78e;
+  font-size: 0.9rem;
 }

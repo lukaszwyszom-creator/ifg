@@ -1,0 +1,252 @@
+{
+  "checks": [
+    {
+      "id": "product-defaults",
+      "pass": true,
+      "p1": "70.00",
+      "p2": "48.00"
+    },
+    {
+      "id": "dalej-disabled",
+      "pass": true
+    },
+    {
+      "id": "dalej-enabled",
+      "pass": true
+    },
+    {
+      "id": "counts",
+      "pass": true,
+      "error": 0,
+      "ready": 1,
+      "total": 5,
+      "skipped": 1,
+      "excluded": 0,
+      "technical": 1,
+      "unresolved": 3,
+      "needs_input": 2,
+      "amount_mismatch": 0,
+      "no_invoice_needed": 1,
+      "potential_duplicate": 1
+    },
+    {
+      "id": "root-cause-422",
+      "pass": true,
+      "status": 422,
+      "message": "Wymagane uzgodnienie danych wspólnej faktury przed połączeniem (NIP, forma płatności lub termin różnią się między wierszami).",
+      "conflicts": {
+        "nip": [
+          "",
+          "7393417426"
+        ],
+        "payment_method": [
+          "cash",
+          "transfer"
+        ],
+        "due_date": [
+          "2026-12-10",
+          "2026-12-24"
+        ],
+        "contractor_name": [
+          "Parafia B1",
+          "Parafia B2"
+        ]
+      }
+    },
+    {
+      "id": "api-commit-guard",
+      "pass": true,
+      "status": 422,
+      "message": "Nie można zatwierdzić: 3 nierozwiązanych rekordów (wymagana poprawa, akceptacja duplikatu lub świadome wykluczenie). Ciche pomijanie nierozwiązanych rekordów jest zabronione.",
+      "reason": "unresolved_rows"
+    },
+    {
+      "id": "sel-j",
+      "pass": true
+    },
+    {
+      "id": "sel-f",
+      "pass": true
+    },
+    {
+      "id": "merged",
+      "pass": true
+    },
+    {
+      "id": "unmerged",
+      "pass": true
+    },
+    {
+      "id": "resel-j",
+      "pass": true
+    },
+    {
+      "id": "resel-f",
+      "pass": true
+    },
+    {
+      "id": "summary-enabled",
+      "pass": true
+    },
+    {
+      "id": "summary",
+      "pass": true,
+      "exact": true,
+      "unresolved": true,
+      "brutto": true
+    },
+    {
+      "id": "create-enabled",
+      "pass": true
+    },
+    {
+      "id": "created",
+      "pass": true,
+      "ok": true,
+      "count": "2",
+      "snippet": "Faktury seryjne\n\nExcel → walidacja → zapis w IFG. Bez automatycznej wysyłki do KSeF.\n\n✕\n1. Konfiguracja\n2. Walidacja\n3. Zatwierdzenie\nUtworzono 2 faktur (READY_FOR_SUBMISSION). Bez transmisji KSeF.\nFaktury zostaną zapisane w IFG ze statusem READY_FOR"
+    },
+    {
+      "id": "pdf",
+      "pass": true,
+      "ok": true,
+      "popup": true
+    },
+    {
+      "id": "invoices-created",
+      "pass": true,
+      "invIds": [
+        "3edf0ddf-b7a4-4acd-bfb0-65cc907bf541",
+        "264b82d7-6816-443c-a229-6eeffd1843ab"
+      ],
+      "commit": {
+        "invoice_ids": [
+          "3edf0ddf-b7a4-4acd-bfb0-65cc907bf541",
+          "264b82d7-6816-443c-a229-6eeffd1843ab"
+        ],
+        "invoice_count": 2,
+        "ksef_transmissions_initiated": 0
+      }
+    },
+    {
+      "id": "fa3-ready",
+      "pass": true,
+      "number": "FV/12/12/2026",
+      "status": "ready_for_submission",
+      "items": 2,
+      "hasKsefPayload": false
+    },
+    {
+      "id": "merge-two-lines",
+      "pass": true,
+      "found": "FV/12/12/2026",
+      "itemCount": 2,
+      "qty": [
+        "10.0000",
+        "10.0000"
+      ]
+    },
+    {
+      "id": "js-zero",
+      "pass": true,
+      "jsErrors": []
+    }
+  ],
+  "jsErrors": [],
+  "FINAL_RUN": true,
+  "PRODUCT_DEFAULTS": {
+    "p1": "70.00",
+    "p2": "48.00"
+  },
+  "ROW_COUNT_ACCURACY": {
+    "error": 0,
+    "ready": 1,
+    "total": 5,
+    "skipped": 1,
+    "excluded": 0,
+    "technical": 1,
+    "unresolved": 3,
+    "needs_input": 2,
+    "amount_mismatch": 0,
+    "no_invoice_needed": 1,
+    "potential_duplicate": 1
+  },
+  "ROOT_CAUSE_422": {
+    "status": 422,
+    "message": "Wymagane uzgodnienie danych wspólnej faktury przed połączeniem (NIP, forma płatności lub termin różnią się między wierszami).",
+    "conflicts": {
+      "nip": [
+        "",
+        "7393417426"
+      ],
+      "payment_method": [
+        "cash",
+        "transfer"
+      ],
+      "due_date": [
+        "2026-12-10",
+        "2026-12-24"
+      ],
+      "contractor_name": [
+        "Parafia B1",
+        "Parafia B2"
+      ]
+    }
+  },
+  "API_COMMIT_GUARD": {
+    "status": 422,
+    "message": "Nie można zatwierdzić: 3 nierozwiązanych rekordów (wymagana poprawa, akceptacja duplikatu lub świadome wykluczenie). Ciche pomijanie nierozwiązanych rekordów jest zabronione.",
+    "reason": "unresolved_rows"
+  },
+  "UNRESOLVED_ROWS_COMMIT_BLOCKED": true,
+  "MERGE_CONFLICT_RESOLUTION": {
+    "ok": true,
+    "unmerge": true
+  },
+  "EXPLICIT_EXCLUSION": {
+    "ok": true
+  },
+  "DUPLICATE_DETECTION": {
+    "apiStatuses": {
+      "status": 422,
+      "message": "Nie można zatwierdzić: 3 nierozwiązanych rekordów (wymagana poprawa, akceptacja duplikatu lub świadome wykluczenie). Ciche pomijanie nierozwiązanych rekordów jest zabronione.",
+      "reason": "unresolved_rows"
+    },
+    "note": "potential_duplicate appeared in unresolved commit guard"
+  },
+  "FINAL_SUMMARY_ACCURACY": {
+    "exact": true,
+    "unresolved": true,
+    "brutto": true
+  },
+  "BATCH_CREATION_VERIFIED": {
+    "ok": true,
+    "count": "2",
+    "snippet": "Faktury seryjne\n\nExcel → walidacja → zapis w IFG. Bez automatycznej wysyłki do KSeF.\n\n✕\n1. Konfiguracja\n2. Walidacja\n3. Zatwierdzenie\nUtworzono 2 faktur (READY_FOR_SUBMISSION). Bez transmisji KSeF.\nFaktury zostaną zapisane w IFG ze statusem READY_FOR"
+  },
+  "BATCH_PDF_VERIFIED": {
+    "ok": true,
+    "popup": true
+  },
+  "FA3_CHECK": {
+    "number": "FV/12/12/2026",
+    "status": "ready_for_submission",
+    "items": 2,
+    "hasKsefPayload": false
+  },
+  "BROWSER_E2E": {
+    "jsErrors": 0,
+    "failed": 0
+  },
+  "ACCOUNTING_DATA_UNCHANGED": "Local Docker only; no prod writes; no KSeF",
+  "FA3_PREVIEW": {
+    "http": 200,
+    "has_P_1": true,
+    "invoice": "FV/12/12/2026",
+    "items": 2
+  },
+  "FULL_SUITE": {
+    "passed": 1692,
+    "ok": true
+  }
+}
