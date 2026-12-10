@@ -1,0 +1,182 @@
+{
+  "invoices": {
+    "FV/3/12/2026": {
+      "status": "ready_for_submission",
+      "totals_json": {
+        "total_net": "2285.72",
+        "total_vat": "114.28",
+        "total_gross": "2400.00"
+      },
+      "P_15": "2400.00",
+      "P_13_3": "2285.72",
+      "P_14_3": "114.28",
+      "lines": [
+        {
+          "P_7": "Kościoły Archidiecezji Warmińskiej t.I - Jesionowo",
+          "P_8B": "10.00",
+          "P_9A": null,
+          "P_9B": "120.00",
+          "P_11": null,
+          "P_11A": "1200.00",
+          "P_11Vat": "57.14",
+          "P_12": "5"
+        },
+        {
+          "P_7": "Kościoły Archidiecezji Warmińskiej t.I - Frączki",
+          "P_8B": "10.00",
+          "P_9A": null,
+          "P_9B": "120.00",
+          "P_11": null,
+          "P_11A": "1200.00",
+          "P_11Vat": "57.14",
+          "P_12": "5"
+        }
+      ],
+      "modes": [
+        [
+          "gross",
+          "120.0000",
+          "1200.00",
+          "1142.86"
+        ],
+        [
+          "gross",
+          "120.0000",
+          "1200.00",
+          "1142.86"
+        ]
+      ],
+      "xsd_ok": true,
+      "xml_bytes": 2374,
+      "tx_count": 0
+    },
+    "FV/7/12/2026": {
+      "status": "ready_for_submission",
+      "totals_json": {
+        "total_net": "5714.29",
+        "total_vat": "285.71",
+        "total_gross": "6000.00"
+      },
+      "P_15": "6000.00",
+      "P_13_3": "5714.29",
+      "P_14_3": "285.71",
+      "lines": [
+        {
+          "P_7": "Kościoły Archidiecezji Warmińskiej t.I",
+          "P_8B": "50.00",
+          "P_9A": null,
+          "P_9B": "120.00",
+          "P_11": null,
+          "P_11A": "6000.00",
+          "P_11Vat": "285.71",
+          "P_12": "5"
+        }
+      ],
+      "modes": [
+        [
+          "gross",
+          "120.0000",
+          "6000.00",
+          "5714.29"
+        ]
+      ],
+      "xsd_ok": true,
+      "xml_bytes": 2098,
+      "tx_count": 0
+    },
+    "FV/16/12/2026": {
+      "status": "ready_for_submission",
+      "totals_json": {
+        "total_net": "2285.71",
+        "total_vat": "114.29",
+        "total_gross": "2400.00"
+      },
+      "P_15": "2400.00",
+      "P_13_3": "2285.71",
+      "P_14_3": "114.29",
+      "lines": [
+        {
+          "P_7": "Kościoły Archidiecezji Warmińskiej t.I",
+          "P_8B": "20.00",
+          "P_9A": null,
+          "P_9B": "120.00",
+          "P_11": null,
+          "P_11A": "2400.00",
+          "P_11Vat": "114.29",
+          "P_12": "5"
+        }
+      ],
+      "modes": [
+        [
+          "gross",
+          "120.0000",
+          "2400.00",
+          "2285.71"
+        ]
+      ],
+      "xsd_ok": true,
+      "xml_bytes": 2112,
+      "tx_count": 0
+    },
+    "FV/17/12/2026": {
+      "status": "ready_for_submission",
+      "totals_json": {
+        "total_net": "2285.71",
+        "total_vat": "114.29",
+        "total_gross": "2400.00"
+      },
+      "P_15": "2400.00",
+      "P_13_3": "2285.71",
+      "P_14_3": "114.29",
+      "lines": [
+        {
+          "P_7": "Kościoły Archidiecezji Warmińskiej t.I",
+          "P_8B": "20.00",
+          "P_9A": null,
+          "P_9B": "120.00",
+          "P_11": null,
+          "P_11A": "2400.00",
+          "P_11Vat": "114.29",
+          "P_12": "5"
+        }
+      ],
+      "modes": [
+        [
+          "gross",
+          "120.0000",
+          "2400.00",
+          "2285.71"
+        ]
+      ],
+      "xsd_ok": true,
+      "xml_bytes": 2127,
+      "tx_count": 0
+    }
+  },
+  "sales_report": {
+    "FV/3/12/2026": {
+      "line_gross_each": "1200.00",
+      "invoice_remaining_on_first_row": "2400.00",
+      "note": "remaining shown on is_first_of_invoice only"
+    },
+    "FV/7/12/2026": {
+      "line_gross": "6000.00",
+      "line_net": "5714.29",
+      "line_vat": "285.71",
+      "remaining": "6000.00"
+    },
+    "FV/16/12/2026": {
+      "line_gross": "2400.00",
+      "line_net": "2285.71",
+      "line_vat": "114.29",
+      "remaining": "2400.00"
+    },
+    "FV/17/12/2026": {
+      "line_gross": "2400.00",
+      "line_net": "2285.71",
+      "line_vat": "114.29",
+      "remaining": "2400.00"
+    }
+  },
+  "accepted_count": 270
+}
