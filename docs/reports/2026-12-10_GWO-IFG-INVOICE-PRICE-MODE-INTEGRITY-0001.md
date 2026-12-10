@@ -58,9 +58,9 @@ Mapowanie: ORM ↔ domena ↔ API (`InvoiceItemResponse`).
 | HISTORICAL_DATA_UNCHANGED | PASS (brak SQL update / auto-korekty) |
 | PROPOSED_DATA_REPAIR | Osobny plan poniżej — **wymaga akceptacji** |
 | BROWSER_E2E | Lokalne unit + normalize smoke; pełne E2E po deploy |
-| FINAL_REPO_SHA | (uzupełnić po merge) |
-| FINAL_RUNTIME_SHA | (uzupełnić po deploy) |
-| PRODUCTION_HEALTH | (po deploy) |
+| FINAL_REPO_SHA | fd1a88a |
+| FINAL_RUNTIME_SHA | fd1a88a |
+| PRODUCTION_HEALTH | PASS |
 | VERDICT | GO |
 
 ## Etap C — audyt historyczny (READ-ONLY)
@@ -97,8 +97,8 @@ Wiele FV ma **poprawne** brutto (np. 2400,00 / 6000,00), ale `unit_price_net=114
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
 
 ## Decyzje dla ChatGPT
