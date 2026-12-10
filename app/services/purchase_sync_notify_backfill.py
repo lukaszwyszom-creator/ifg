@@ -23,6 +23,7 @@ from app.persistence.models.idempotency_key import IdempotencyKeyORM
 from app.persistence.models.invoice import InvoiceORM
 from app.persistence.models.purchase_sync_notification import PurchaseSyncNotificationORM
 from app.persistence.repositories.idempotency_repository import IdempotencyRepository
+from app.services.purchase_sync_notify_config import is_effective_delivery_status
 from app.services.purchase_sync_email_notifier import (
     BACKFILL_CORRELATION_ID,
     BACKFILL_EMAIL_SUBJECT,
@@ -66,7 +67,7 @@ def _already_sent_invoice_ids(session: Session) -> set[str]:
     rows = session.execute(select(PurchaseSyncNotificationORM)).scalars().all()
     sent: set[str] = set()
     for row in rows:
-        if row.status != "SENT" or row.notification_sent_at is None:
+        if not is_effective_delivery_status(row.status) or row.notification_sent_at is None:
             continue
         for inv_id in row.new_invoice_ids or []:
             sent.add(str(inv_id))
@@ -117,7 +118,7 @@ def _idempotency_already_done(session: Session) -> IdempotencyKeyORM | None:
             PurchaseSyncNotificationORM.correlation_id == BACKFILL_CORRELATION_ID
         )
     ).scalar_one_or_none()
-    if existing_notify is not None and existing_notify.status == "SENT":
+    if existing_notify is not None and is_effective_delivery_status(existing_notify.status):
         return row or existing_notify  # type: ignore[return-value]
     return None
 
@@ -232,7 +233,7 @@ def run_backfill(*, apply: bool, expected_count: int = _EXPECTED_COUNT) -> Backf
         notifier._send_row(row)
         session.refresh(row)
 
-        if row.status != "SENT" or row.notification_sent_at is None:
+        if not is_effective_delivery_status(row.status) or row.notification_sent_at is None:
             session.commit()
             return BackfillResult(
                 status="EMAIL_FAILED",

@@ -5,7 +5,7 @@ import re
 import smtplib
 from dataclasses import dataclass
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr, make_msgid, parseaddr
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,8 @@ def send_email(
     to_addrs: str | list[str],
     subject: str,
     body_text: str,
-) -> None:
+) -> str:
+    """Wysyła wiadomość i zwraca Message-ID. Nie loguje treści ani sekretów."""
     recipients = [to_addrs] if isinstance(to_addrs, str) else list(to_addrs)
     recipients = [addr.strip() for addr in recipients if addr and str(addr).strip()]
     if not recipients:
@@ -84,10 +85,13 @@ def send_email(
     except SmtpFromParseError as exc:
         raise SmtpSendError(str(exc)) from exc
 
+    domain = envelope_from.split("@", 1)[1] if "@" in envelope_from else None
+    message_id = make_msgid(domain=domain)
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = from_header
     message["To"] = ", ".join(recipients)
+    message["Message-ID"] = message_id
     message.set_content(body_text)
 
     try:
@@ -97,6 +101,7 @@ def send_email(
             if config.user and config.password:
                 smtp.login(config.user, config.password)
             smtp.send_message(message, from_addr=envelope_from, to_addrs=recipients)
+        return message_id
     except smtplib.SMTPException as exc:
         raise SmtpSendError(str(exc)) from exc
     except OSError as exc:
