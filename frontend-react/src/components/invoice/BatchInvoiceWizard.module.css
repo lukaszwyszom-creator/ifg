@@ -247,12 +247,60 @@
   opacity: 0.55;
 }
 
+.rowMerged td {
+  background: rgba(63, 185, 80, 0.07);
+  box-shadow: inset 3px 0 0 #3fb950;
+}
+
+.mergeBadge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: #3fb950;
+}
+
+.seriesHeader {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  border: 1px solid #3a3f4b;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #0f1218;
+  margin-bottom: 10px;
+  font-size: 0.9rem;
+}
+
+@media (min-width: 720px) {
+  .seriesHeader {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.seriesLabel {
+  display: block;
+  font-size: 0.75rem;
+  color: #b8bec9;
+  margin-bottom: 2px;
+}
+
+.commitHint {
+  max-width: 280px;
+  font-size: 0.75rem;
+  color: #f5d78e;
+  line-height: 1.3;
+}
+
 .statusReady { color: #3fb950; font-weight: 600; }
-.statusNeeds { color: #f5d78e; font-weight: 600; }
-.statusMismatch { color: #ffa657; font-weight: 600; }
-.statusDup { color: #d2a8ff; font-weight: 600; }
+.statusNeeds { color: #f0b429; font-weight: 700; }
+.statusMismatch { color: #ffa657; font-weight: 700; }
+.statusDup { color: #d2a8ff; font-weight: 700; }
 .statusSkip { color: #8b949e; }
-.statusError { color: #ff7b72; font-weight: 600; }
+.statusError { color: #ff7b72; font-weight: 700; }
 
 .summaryBox {
   display: grid;

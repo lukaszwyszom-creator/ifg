@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoiceBatchesApi } from '../../api/invoiceBatches';
+import { contractorsApi } from '../../api/contractors';
 import { warehouseItemsApi } from '../../api/warehouseItems';
 import { invoicesApi } from '../../api/invoices';
 import { formatAmountNeutral } from '../../utils/amountFormatting';
@@ -66,12 +67,63 @@ function formatQty(value) {
   if (Number.isInteger(n) || Math.abs(n - Math.round(n)) < 1e-9) {
     return String(Math.round(n));
   }
-  return String(value).replace('.', ',');
+  return n.toLocaleString('pl-PL', { maximumFractionDigits: 4 });
 }
 
 function formatMoney(value) {
   if (value == null || value === '') return '—';
   return formatAmountNeutral(value);
+}
+
+function formatVatRate(value) {
+  if (value == null || value === '') return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return `${value}%`;
+  if (Number.isInteger(n) || Math.abs(n - Math.round(n)) < 1e-9) {
+    return `${Math.round(n)}%`;
+  }
+  return `${String(n).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1').replace('.', ',')}%`;
+}
+
+function formatPriceMode(mode) {
+  if (mode === 'gross') return 'brutto';
+  if (mode === 'net') return 'netto';
+  return mode || '—';
+}
+
+function formatPaymentMethod(method) {
+  if (method === 'cash') return 'gotówka';
+  if (method === 'transfer') return 'przelew';
+  return method || '—';
+}
+
+function rowRemountKey(row) {
+  // Wymusza remount inputów po odświeżeniu stanu z backendu (naprawa defaultValue).
+  return [
+    row.id,
+    row.nip || '',
+    row.contractor_name || '',
+    row.payment_method || '',
+    row.due_date || '',
+    row.quantity ?? '',
+    row.amount_paid ?? '',
+    row.merge_group_id || '',
+    row.status,
+    row.included ? '1' : '0',
+    (row.validation_messages || []).length,
+  ].join('|');
+}
+
+function computeUnresolved(counts) {
+  if (counts.unresolved != null && counts.unresolved !== '') {
+    return Number(counts.unresolved) || 0;
+  }
+  return (
+    Number(counts.needs_input || 0) +
+    Number(counts.amount_mismatch || 0) +
+    Number(counts.potential_duplicate || 0) +
+    Number(counts.error || 0)
+  );
 }
 
 function remainingOf(row) {
@@ -117,14 +169,29 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   const [mergeForm, setMergeForm] = useState({
     nip: '',
     contractor_name: '',
+    buyer_id: null,
     payment_method: 'transfer',
     due_date: todayISO(),
   });
+  const [buyerLookup, setBuyerLookup] = useState({ status: 'idle', message: '' });
+  const stateGenRef = useRef(0);
 
   const selectedItem = useMemo(
     () => catalog.find((c) => String(c.id) === String(itemId)),
     [catalog, itemId]
   );
+
+  function applyCanonicalBatch(fresh) {
+    const gen = ++stateGenRef.current;
+    setBatch(fresh);
+    return gen;
+  }
+
+  function applyCanonicalBatchIfCurrent(fresh, gen) {
+    if (gen !== stateGenRef.current) return false;
+    setBatch(fresh);
+    return true;
+  }
 
   const loadMeta = useCallback(async () => {
     const [items, batches] = await Promise.all([
@@ -191,11 +258,19 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   const summary = batch?.validation_summary || {};
   const counts = summary.counts || {};
   const totals = summary.totals || {};
-  const unresolvedCount = Number(counts.unresolved || 0);
+  const unresolvedCount = computeUnresolved(counts);
+  const commitBlockReasons = Array.isArray(summary.commit_block_reasons)
+    ? summary.commit_block_reasons
+    : [];
   const canCommit =
     Boolean(summary.can_commit) &&
     unresolvedCount === 0 &&
-    Number(counts.ready || 0) > 0;
+    Number(counts.ready || 0) > 0 &&
+    commitBlockReasons.length === 0;
+  const countersReconciled =
+    counts.partition_ok !== false &&
+    (counts.accounted == null ||
+      Number(counts.accounted) === Number(counts.total || 0));
 
   const visibleRows = useMemo(() => {
     const rows = (batch?.rows || []).filter(isSalesRow);
@@ -268,20 +343,56 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
 
   async function refreshBatch() {
     if (!batch?.id) return;
+    const gen = ++stateGenRef.current;
     const fresh = await invoiceBatchesApi.get(batch.id);
-    setBatch(fresh);
+    applyCanonicalBatchIfCurrent(fresh, gen);
   }
 
   async function patchRow(rowId, body) {
     setBusy(true);
     setError('');
+    const gen = ++stateGenRef.current;
     try {
-      await invoiceBatchesApi.patchRow(batch.id, rowId, body);
-      await refreshBatch();
+      // API zwraca kanoniczny stan serii
+      const fresh = await invoiceBatchesApi.patchRow(batch.id, rowId, body);
+      applyCanonicalBatchIfCurrent(fresh, gen);
     } catch (e) {
       setError(errMessage(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function lookupBuyerByNip(nipRaw) {
+    const nip = String(nipRaw || '').replace(/\D/g, '');
+    if (nip.length !== 10) {
+      setBuyerLookup({ status: 'idle', message: '' });
+      setMergeForm((f) => ({ ...f, buyer_id: null }));
+      return;
+    }
+    setBuyerLookup({ status: 'loading', message: 'Szukam kontrahenta w IFG…' });
+    try {
+      const c = await contractorsApi.getByNip(nip);
+      const id = c?.id || c?.contractor_id || null;
+      const name = c?.name || '';
+      setMergeForm((f) => ({
+        ...f,
+        nip,
+        buyer_id: id,
+        contractor_name: name || f.contractor_name,
+      }));
+      setBuyerLookup({
+        status: id ? 'ok' : 'missing',
+        message: id
+          ? `Kontrahent IFG: ${name}`
+          : 'Brak kontrahenta w IFG — dodaj ręcznie w kartotece, potem ponów NIP.',
+      });
+    } catch {
+      setMergeForm((f) => ({ ...f, buyer_id: null }));
+      setBuyerLookup({
+        status: 'missing',
+        message: 'Nie znaleziono kontrahenta — użyj ręcznego dodawania w kartotece IFG.',
+      });
     }
   }
 
@@ -294,27 +405,43 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     const rows = (batch?.rows || []).filter((r) => ids.includes(r.id));
     setError('');
     setMergeRows(rows);
-    const withNip = rows.find((r) => r.nip);
-    const withName = rows.find((r) => r.contractor_name);
+    // Integralność nabywcy: wybierz JEDEN rekord-źródło tożsamości (NIP+buyer),
+    // nigdy NIP z jednego wiersza i nazwę z drugiego.
+    const identityRow =
+      rows.find((r) => r.buyer_id && r.nip) ||
+      rows.find((r) => r.nip) ||
+      rows.find((r) => r.buyer_id) ||
+      null;
+    const paymentRow = rows.find((r) => r.payment_method) || rows[0];
+    const dueRow = rows.find((r) => r.due_date) || rows[0];
+    const nip = identityRow?.nip || '';
     setMergeForm({
-      nip: withNip?.nip || '',
-      contractor_name: withName?.contractor_name || '',
-      payment_method: rows.find((r) => r.payment_method)?.payment_method || 'transfer',
-      due_date: rows.find((r) => r.due_date)?.due_date || issueDate || todayISO(),
+      nip,
+      contractor_name: identityRow?.contractor_name || '',
+      buyer_id: identityRow?.buyer_id || null,
+      payment_method: paymentRow?.payment_method || 'transfer',
+      due_date: dueRow?.due_date || issueDate || todayISO(),
     });
+    setBuyerLookup({ status: 'idle', message: '' });
     setMergeOpen(true);
+    if (nip) {
+      lookupBuyerByNip(nip);
+    }
   }
 
   async function confirmMerge() {
     setBusy(true);
     setError('');
+    const gen = ++stateGenRef.current;
     try {
-      await invoiceBatchesApi.merge(
+      const fresh = await invoiceBatchesApi.merge(
         batch.id,
         mergeRows.map((r) => r.id),
         {
           confirm: true,
           nip: mergeForm.nip || null,
+          buyer_id: mergeForm.buyer_id || null,
+          // nazwa tylko jako podpowiedź — backend nadpisze z kontrahenta IFG gdy buyer_id/NIP znane
           contractor_name: mergeForm.contractor_name || null,
           payment_method: mergeForm.payment_method,
           due_date: mergeForm.due_date || null,
@@ -322,8 +449,13 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
       );
       setSelected(new Set());
       setMergeOpen(false);
-      await refreshBatch();
-      setInfo('Połączono rekordy — jedna faktura, osobne pozycje z dopiskami miejscowości.');
+      applyCanonicalBatchIfCurrent(fresh, gen);
+      const groupCount = fresh?.validation_summary?.plan?.merge_groups?.length || 0;
+      const inv = fresh?.validation_summary?.invoice_count;
+      setInfo(
+        `Połączono rekordy — wspólna faktura w planie (faktury: ${inv ?? '—'}, grup: ${groupCount}). ` +
+          'Użyj „Rozłącz”, aby cofnąć.'
+      );
     } catch (e) {
       setError(errMessage(e));
       const details = mergeConflictDetails(e);
@@ -341,17 +473,17 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
       setError('Zaznacz co najmniej 2 rekordy sprzedaży do połączenia.');
       return;
     }
-    // Zawsze otwórz okno uzgodnienia (świadome zatwierdzenie)
     openMergeDialog();
   }
 
   async function unmergeGroup(groupId) {
     setBusy(true);
     setError('');
+    const gen = ++stateGenRef.current;
     try {
-      await invoiceBatchesApi.unmerge(batch.id, groupId);
-      await refreshBatch();
-      setInfo('Cofnięto połączenie rekordów.');
+      const fresh = await invoiceBatchesApi.unmerge(batch.id, groupId);
+      applyCanonicalBatchIfCurrent(fresh, gen);
+      setInfo('Rozłączono grupę — rekordy znów są osobnymi fakturami w planie.');
     } catch (e) {
       setError(errMessage(e));
     } finally {
@@ -362,10 +494,17 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   function goSummary() {
     setError('');
     setInfo('');
-    if (unresolvedCount > 0) {
+    if (!countersReconciled) {
       setError(
-        `Nie można przejść do zatwierdzenia: ${unresolvedCount} nierozwiązanych rekordów. ` +
-          'Popraw dane, zaakceptuj duplikat albo świadomie wyklucz rekord.'
+        `Niespójne liczniki (suma kategorii ${counts.accounted ?? '?'} ≠ sprzedażowe ${counts.total ?? '?'}). Odśwież serię.`
+      );
+      return;
+    }
+    if (unresolvedCount > 0 || commitBlockReasons.length > 0) {
+      setError(
+        commitBlockReasons[0] ||
+          `Nie można przejść do zatwierdzenia: ${unresolvedCount} nierozwiązanych rekordów. ` +
+            'Popraw dane, zaakceptuj duplikat albo świadomie wyklucz rekord.'
       );
       setStatusFilter('unresolved');
       return;
@@ -383,14 +522,16 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     setInfo('');
     if (!canCommit) {
       setError(
-        'Seria nie jest w pełni zwalidowana — usuń nierozwiązane rekordy przed utworzeniem faktur.'
+        commitBlockReasons.join(' ') ||
+          'Seria nie jest w pełni zwalidowana — usuń nierozwiązane rekordy przed utworzeniem faktur.'
       );
       setBusy(false);
       return;
     }
+    const gen = ++stateGenRef.current;
     try {
       const committed = await invoiceBatchesApi.commit(batch.id);
-      setBatch(committed);
+      applyCanonicalBatchIfCurrent(committed, gen);
       setStep(3);
       setInfo(
         `Utworzono ${committed.commit_summary?.invoice_count || 0} faktur (READY_FOR_SUBMISSION). Bez transmisji KSeF.`
@@ -568,7 +709,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                           className={styles.secondaryBtn}
                           onClick={async () => {
                             const b = await invoiceBatchesApi.get(h.id);
-                            setBatch(b);
+                            applyCanonicalBatch(b);
                             setStep(2);
                             setError('');
                             setInfo('');
@@ -634,16 +775,29 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   className={`${styles.summaryItem} ${styles.summaryClickable}`}
                   onClick={() => setStatusFilter('active')}
                 >
-                  Widok roboczy
-                  <strong>{statusFilter === 'active' ? '●' : '○'}</strong>
+                  Aktywne (bez FV)
+                  <strong>
+                    {Number(counts.total || 0) - Number(counts.no_invoice_needed || 0)}
+                  </strong>
                 </button>
               </div>
+
+              {!countersReconciled && (
+                <div className={styles.error} role="alert">
+                  Niespójne liczniki: suma kategorii {counts.accounted ?? '?'} ≠ sprzedażowe{' '}
+                  {counts.total ?? '?'}. Odśwież serię (Wznów) lub popraw rekordy.
+                </div>
+              )}
 
               {(counts.technical || 0) > 0 && (
                 <div className={styles.subtitle}>
                   Wiersze techniczne arkusza (np. RAZEM): {counts.technical} — nie są rekordami sprzedaży.
                 </div>
               )}
+              <div className={styles.subtitle}>
+                Plan faktur (backend): {summary.invoice_count ?? '—'} faktur ·{' '}
+                {totals.line_count ?? counts.ready ?? '—'} pozycji · filtr: {statusFilter}
+              </div>
 
               <div className={styles.tableWrap}>
                 <table className={styles.table}>
@@ -677,12 +831,14 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                         row.excel_balance != null &&
                         rem != null &&
                         Math.abs(Number(row.excel_balance) - rem) > 0.05;
+                      const merged = Boolean(row.merge_group_id);
                       return (
                         <tr
-                          key={row.id}
+                          key={rowRemountKey(row)}
                           className={`${!row.included ? styles.rowExcluded : ''} ${
                             mismatch || balMismatch ? styles.rowMismatch : ''
-                          }`}
+                          } ${merged ? styles.rowMerged : ''}`}
+                          data-merge-group={row.merge_group_id || undefined}
                         >
                           <td>
                             {row.status !== 'skipped' && (
@@ -708,6 +864,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                                 }
                               }}
                             />
+                            <div className={styles.cellHint}>źródło XLS</div>
                           </td>
                           <td className={styles.colContractor} title={row.contractor_name || ''}>
                             <input
@@ -719,6 +876,9 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                                 }
                               }}
                             />
+                            {merged && (
+                              <div className={styles.cellHint}>uzgodniony nabywca</div>
+                            )}
                           </td>
                           <td className={styles.colNip}>
                             <input
@@ -743,7 +903,6 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                                 }
                               }}
                             />
-                            <div className={styles.cellHint}>{formatQty(row.quantity)}</div>
                           </td>
                           <td className={mismatch ? styles.cellWarn : ''}>
                             {formatMoney(row.excel_gross)}
@@ -789,21 +948,24 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                           </td>
                           <td className={STATUS_CLASS[row.status] || ''}>
                             {STATUS_LABEL[row.status] || row.status}
-                            {row.merge_group_id && (
-                              <div className={styles.subtitle}>
-                                Połączone{' '}
+                            {merged && (
+                              <div className={styles.mergeBadge}>
+                                Wspólna faktura
                                 <button
                                   type="button"
                                   className={styles.rowAction}
                                   onClick={() => unmergeGroup(row.merge_group_id)}
                                 >
-                                  Cofnij
+                                  Rozłącz
                                 </button>
                               </div>
                             )}
                             {row.validation_messages?.length > 0 && (
-                              <div className={styles.subtitle} title={row.validation_messages.join(' | ')}>
-                                {row.validation_messages[0]}
+                              <div
+                                className={styles.subtitle}
+                                title={row.validation_messages.join(' | ')}
+                              >
+                                {row.validation_messages.join(' · ')}
                               </div>
                             )}
                           </td>
@@ -812,12 +974,13 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                               <button
                                 type="button"
                                 className={styles.rowAction}
-                                onClick={() =>
+                                onClick={() => {
+                                  const gen = ++stateGenRef.current;
                                   invoiceBatchesApi
                                     .acknowledgeDuplicate(batch.id, row.id)
-                                    .then(refreshBatch)
-                                    .catch((e) => setError(errMessage(e)))
-                                }
+                                    .then((fresh) => applyCanonicalBatchIfCurrent(fresh, gen))
+                                    .catch((e) => setError(errMessage(e)));
+                                }}
                               >
                                 Akceptuj duplikat
                               </button>
@@ -847,37 +1010,47 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 Faktury zostaną zapisane w IFG ze statusem READY_FOR_SUBMISSION.
                 <strong> Nie będą wysłane do KSeF.</strong>
               </div>
-              {unresolvedCount > 0 && (
+              {!canCommit && (
                 <div className={styles.error} role="alert">
-                  Pozostaje {unresolvedCount} nierozwiązanych rekordów — zatwierdzenie zablokowane.
+                  {commitBlockReasons.length > 0
+                    ? commitBlockReasons.join(' ')
+                    : unresolvedCount > 0
+                      ? `Pozostaje ${unresolvedCount} nierozwiązanych rekordów — zatwierdzenie zablokowane.`
+                      : 'Zapis zablokowany — seria nie jest w pełni zwalidowana.'}
                 </div>
               )}
-              <div className={styles.summaryBox}>
-                <div className={styles.summaryItem}>
-                  Towar
+              <div className={styles.seriesHeader}>
+                <div>
+                  <span className={styles.seriesLabel}>Towar</span>
                   <strong title={selectedItem?.name || batch.series_params?.warehouse_item_id}>
                     {(catalog.find((c) => String(c.id) === String(batch.series_params?.warehouse_item_id))
-                      ?.name || '—').slice(0, 42)}
+                      ?.name || '—').slice(0, 48)}
                   </strong>
                 </div>
-                <div className={styles.summaryItem}>
-                  Cena / tryb
+                <div>
+                  <span className={styles.seriesLabel}>Cena / tryb</span>
                   <strong>
                     {formatMoney(batch.series_params?.unit_price)}{' '}
-                    {(batch.series_params?.price_mode || '').toUpperCase()}
+                    {formatPriceMode(batch.series_params?.price_mode)}
                   </strong>
                 </div>
-                <div className={styles.summaryItem}>
-                  VAT
-                  <strong>{batch.series_params?.vat_rate ?? '—'}%</strong>
+                <div>
+                  <span className={styles.seriesLabel}>VAT</span>
+                  <strong>{formatVatRate(batch.series_params?.vat_rate)}</strong>
                 </div>
+                <div>
+                  <span className={styles.seriesLabel}>Jednostka</span>
+                  <strong>{batch.series_params?.unit || 'szt'}</strong>
+                </div>
+              </div>
+              <div className={styles.summaryBox}>
                 <div className={styles.summaryItem}>
-                  Faktury (dokładnie)
+                  Faktury (plan backend)
                   <strong>{summary.invoice_count ?? summary.invoice_estimate ?? '—'}</strong>
                 </div>
                 <div className={styles.summaryItem}>
                   Pozycje
-                  <strong>{totals.line_count ?? counts.ready ?? '—'}</strong>
+                  <strong>{totals.line_count ?? '—'}</strong>
                 </div>
                 <div className={styles.summaryItem}>
                   Ilość
@@ -918,6 +1091,10 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   <strong className={unresolvedCount ? styles.cellWarn : ''}>
                     {unresolvedCount}
                   </strong>
+                </div>
+                <div className={styles.summaryItem}>
+                  Grupy połączeń
+                  <strong>{summary.plan?.merge_groups?.length ?? 0}</strong>
                 </div>
               </div>
             </>
@@ -1005,10 +1182,20 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   Wstecz
                 </button>
                 <div className={styles.footerRight}>
+                  {!canCommit && (
+                    <span className={styles.commitHint}>
+                      {(commitBlockReasons[0] || 'Uzupełnij walidację przed zapisem').slice(0, 120)}
+                    </span>
+                  )}
                   <button
                     type="button"
                     className={styles.primaryBtn}
                     disabled={busy || !canCommit}
+                    title={
+                      !canCommit
+                        ? commitBlockReasons.join(' ') || 'Seria niegotowa'
+                        : 'Utwórz faktury w IFG'
+                    }
                     onClick={commit}
                   >
                     {busy ? 'Tworzenie…' : 'Utwórz faktury'}
@@ -1032,32 +1219,44 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
             <h3 className={styles.title}>Uzgodnienie wspólnej faktury</h3>
             <p className={styles.subtitle}>
               Połączenie utworzy <strong>1 fakturę</strong> z <strong>{mergeRows.length} pozycjami</strong>{' '}
-              (dopiski miejscowości). Bez zatwierdzenia konfliktów łączenie jest zablokowane.
+              (dopiski miejscowości). NIP, nazwa i adres pochodzą z jednego kontrahenta IFG.
             </p>
             <ul className={styles.mergeList}>
               {mergeRows.map((r) => (
                 <li key={r.id}>
-                  #{r.source_row_number} {r.locality || '—'} · {r.contractor_name || '—'} · NIP{' '}
+                  #{r.source_row_number} {r.locality || '—'} · źródło: {r.contractor_name || '—'} · NIP{' '}
                   {r.nip || 'brak'} · {formatQty(r.quantity)} szt · {formatMoney(r.computed_gross)} ·{' '}
-                  {r.payment_method || '—'} · {r.due_date || '—'}
+                  {formatPaymentMethod(r.payment_method)} · {r.due_date || '—'}
                 </li>
               ))}
             </ul>
             <div className={styles.grid}>
               <label className={styles.field}>
-                <span>Wspólny NIP nabywcy</span>
+                <span>NIP nabywcy (wybór kontrahenta IFG)</span>
                 <input
                   className={styles.nipInput}
                   value={mergeForm.nip}
                   maxLength={10}
-                  onChange={(e) => setMergeForm((f) => ({ ...f, nip: e.target.value }))}
+                  onChange={(e) => {
+                    const nip = e.target.value;
+                    setMergeForm((f) => ({ ...f, nip, buyer_id: null }));
+                  }}
+                  onBlur={(e) => lookupBuyerByNip(e.target.value)}
                 />
               </label>
               <label className={styles.field}>
-                <span>Nazwa nabywcy</span>
+                <span>Nazwa z bazy IFG</span>
                 <input
                   value={mergeForm.contractor_name}
-                  onChange={(e) => setMergeForm((f) => ({ ...f, contractor_name: e.target.value }))}
+                  readOnly={Boolean(mergeForm.buyer_id)}
+                  title={
+                    mergeForm.buyer_id
+                      ? 'Nazwa pochodzi z kartoteki kontrahenta — nie edytuj niezależnie od NIP'
+                      : 'Uzupełni się po rozpoznaniu NIP w IFG'
+                  }
+                  onChange={(e) =>
+                    setMergeForm((f) => ({ ...f, contractor_name: e.target.value }))
+                  }
                 />
               </label>
               <label className={styles.field}>
@@ -1079,10 +1278,21 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 />
               </label>
             </div>
+            {buyerLookup.message && (
+              <div
+                className={
+                  buyerLookup.status === 'ok' ? styles.warn : styles.error
+                }
+                role="status"
+              >
+                {buyerLookup.message}
+              </div>
+            )}
             <div className={styles.mergePreview}>
               Podgląd: {mergeRows.length} poz. · ilość {formatQty(mergePreviewQty)} · brutto{' '}
               {formatMoney(mergePreviewGross)} · wpłaty {formatMoney(mergePreviewPaid)} · pozostało{' '}
               {formatMoney(mergePreviewGross - mergePreviewPaid)}
+              {mergeForm.buyer_id ? ` · buyer_id OK` : ''}
             </div>
             <div className={styles.footer}>
               <button type="button" className={styles.cancelBtn} onClick={() => setMergeOpen(false)}>
@@ -1091,7 +1301,13 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
               <button
                 type="button"
                 className={styles.primaryBtn}
-                disabled={busy || !mergeForm.nip || !mergeForm.due_date || !mergeForm.payment_method}
+                disabled={
+                  busy ||
+                  !mergeForm.nip ||
+                  !mergeForm.due_date ||
+                  !mergeForm.payment_method ||
+                  buyerLookup.status === 'loading'
+                }
                 onClick={confirmMerge}
               >
                 Zatwierdź połączenie

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -57,7 +57,10 @@ BATCH_COMMITTED = "committed"
 BATCH_FAILED = "failed"
 
 GROSS_TOLERANCE = Decimal("0.05")
-DUPLICATE_DATE_WINDOW_DAYS = 120
+# Okno daty NIE ogranicza wykrywania — GWO wymaga dopasowań niezależnie od daty
+# wystawienia. Stała zostaje wyłącznie jako dokumentacja historyczna / limit zapytań.
+DUPLICATE_DATE_WINDOW_DAYS = 36500  # ~100 lat → praktycznie bez limitu daty
+DUPLICATE_CANDIDATE_LIMIT = 5000
 UNRESOLVED_STATUSES = (
     ROW_NEEDS_INPUT,
     ROW_ERROR,
@@ -196,7 +199,8 @@ class BatchImportService:
         if committed is not None:
             return committed
 
-        # Resume unfinished draft with same hash
+        # Resume unfinished draft with same hash — odśwież duplikaty i summary
+        # (faktury spoza importera mogły powstać po utworzeniu szkicu).
         draft = self.session.execute(
             select(InvoiceImportBatchORM)
             .where(
@@ -206,6 +210,9 @@ class BatchImportService:
             .order_by(InvoiceImportBatchORM.created_at.desc())
         ).scalars().first()
         if draft is not None:
+            self._flag_potential_duplicates(draft)
+            self._refresh_batch_summary(draft)
+            self.session.flush()
             return draft
 
         try:
@@ -288,19 +295,31 @@ class BatchImportService:
     # ------------------------------------------------------------------
 
     def get_batch(self, batch_id: UUID) -> InvoiceImportBatchORM:
-        batch = self.session.get(InvoiceImportBatchORM, batch_id)
+        batch = self.session.execute(
+            select(InvoiceImportBatchORM)
+            .where(InvoiceImportBatchORM.id == batch_id)
+            .options(selectinload(InvoiceImportBatchORM.rows))
+        ).scalar_one_or_none()
         if batch is None:
             raise NotFoundError(f"Nie znaleziono serii importu {batch_id}.")
         return batch
 
     def get_batch_by_public_id(self, public_id: str) -> InvoiceImportBatchORM:
         batch = self.session.execute(
-            select(InvoiceImportBatchORM).where(
-                InvoiceImportBatchORM.public_id == public_id
-            )
+            select(InvoiceImportBatchORM)
+            .where(InvoiceImportBatchORM.public_id == public_id)
+            .options(selectinload(InvoiceImportBatchORM.rows))
         ).scalar_one_or_none()
         if batch is None:
             raise NotFoundError(f"Nie znaleziono serii {public_id}.")
+        return batch
+
+    def load_canonical_batch(self, batch_id: UUID) -> InvoiceImportBatchORM:
+        """Kanoniczny stan serii: wiersze + świeży, spójny validation_summary."""
+        batch = self.get_batch(batch_id)
+        if batch.status != BATCH_COMMITTED:
+            self._refresh_batch_summary(batch)
+            self.session.flush()
         return batch
 
     def list_batches(self, *, limit: int = 50) -> list[InvoiceImportBatchORM]:
@@ -318,7 +337,7 @@ class BatchImportService:
         row_id: UUID,
         patch: dict[str, Any],
         actor: AuthenticatedUser,
-    ) -> InvoiceImportRowORM:
+    ) -> InvoiceImportBatchORM:
         batch = self.get_batch(batch_id)
         if batch.status == BATCH_COMMITTED:
             raise ConflictError("Seria została już zatwierdzona — edycja zablokowana.")
@@ -340,6 +359,18 @@ class BatchImportService:
         if "nip" in patch:
             row.nip = _normalize_nip(patch.get("nip"))
             row.buyer_id = None
+        if "buyer_id" in patch:
+            raw_buyer = patch.get("buyer_id")
+            if raw_buyer:
+                buyer_uuid = raw_buyer if isinstance(raw_buyer, UUID) else UUID(str(raw_buyer))
+                contractor = ContractorRepository(self.session).get_by_id(buyer_uuid)
+                if contractor is None:
+                    raise ValidationError("Nie znaleziono kontrahenta o podanym identyfikatorze.")
+                row.buyer_id = contractor.id
+                row.nip = _normalize_nip(contractor.nip) or row.nip
+                row.contractor_name = contractor.name
+            else:
+                row.buyer_id = None
         if "quantity" in patch and patch["quantity"] is not None:
             row.quantity = Decimal(str(patch["quantity"]))
         if "amount_paid" in patch:
@@ -362,16 +393,12 @@ class BatchImportService:
 
         self._recompute_row_amounts(row, batch)
         self._revalidate_row(row, batch)
-        if row.nip and self.contractor_service and not row.buyer_id:
+        if row.nip and not row.buyer_id:
             self._try_resolve_row_contractor(row, actor)
-        # Po edycji ponownie oceń duplikaty w całej serii
-        for r in batch.rows:
-            if r.status == ROW_POTENTIAL_DUPLICATE and r.id != row.id:
-                continue
         self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
-        return row
+        return batch
 
     def merge_rows(
         self,
@@ -379,12 +406,14 @@ class BatchImportService:
         row_ids: list[UUID],
         actor: AuthenticatedUser,
         resolution: dict[str, Any] | None = None,
-    ) -> UUID:
+    ) -> InvoiceImportBatchORM:
         """Połącz wiersze w jedną fakturę (wiele pozycji).
 
         Konflikty NIP / płatności / terminu wymagają świadomego ``resolution``
         z ``confirm=True``. Bez uzgodnienia API zwraca 422 z details.merge_conflict
         — zabezpieczeń nie osłabiamy.
+
+        Zwraca kanoniczny stan serii po operacji.
         """
         batch = self.get_batch(batch_id)
         if batch.status == BATCH_COMMITTED:
@@ -401,12 +430,6 @@ class BatchImportService:
                 raise ValidationError(
                     "Nie można łączyć wierszy pominiętych, technicznych ani wykluczonych."
                 )
-            if row.status in UNRESOLVED_STATUSES and not (
-                resolution and resolution.get("confirm")
-            ):
-                # allow merge after resolution applies fixes; before that block messy rows
-                # except amount_mismatch / needs_input that resolution will fix via payment fields
-                pass
             rows.append(row)
 
         conflict = self._detect_merge_conflicts(rows)
@@ -426,7 +449,6 @@ class BatchImportService:
 
         if confirmed:
             self._apply_merge_resolution(rows, resolution or {}, actor)
-            # re-check after applying
             conflict_after = self._detect_merge_conflicts(rows)
             if conflict_after["has_conflict"]:
                 raise ValidationError(
@@ -464,14 +486,12 @@ class BatchImportService:
         group_id = uuid4()
         for row in rows:
             row.merge_group_id = group_id
-            # clear blocking status if payment/nip now complete
-            if row.status in (ROW_NEEDS_INPUT, ROW_AMOUNT_MISMATCH) and row.nip and row.payment_method and row.due_date:
-                # revalidate amounts / messages lightly
-                self._revalidate_row_after_edit(row, batch)
+            # Zawsze pełna rewalidacja po merge — nie tylko needs_input
+            self._revalidate_row_after_edit(row, batch)
         self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
-        return group_id
+        return batch
 
     def _detect_merge_conflicts(self, rows: list[InvoiceImportRowORM]) -> dict[str, Any]:
         nips = sorted({(r.nip or "").strip() for r in rows})
@@ -536,8 +556,12 @@ class BatchImportService:
         resolution: dict[str, Any],
         actor: AuthenticatedUser,
     ) -> None:
+        """Ujednolić nabywcę / płatność. NIP+nazwa pochodzą z jednego kontrahenta IFG."""
+        from app.persistence.models.contractor import ContractorORM
+
+        repo = ContractorRepository(self.session)
         nip = _normalize_nip(resolution.get("nip"))
-        name = (resolution.get("contractor_name") or "").strip() or None
+        client_name = (resolution.get("contractor_name") or "").strip() or None
         method = resolution.get("payment_method")
         due = resolution.get("due_date")
         if isinstance(due, str) and due:
@@ -546,34 +570,50 @@ class BatchImportService:
         if buyer_id and not isinstance(buyer_id, UUID):
             buyer_id = UUID(str(buyer_id))
 
-        if nip and buyer_id is None:
-            local = ContractorRepository(self.session).get_by_nip(nip)
-            if local is not None:
-                buyer_id = local.id
-                if not name:
-                    name = local.name
-            elif self.contractor_service is not None:
+        contractor: ContractorORM | None = None
+        if buyer_id is not None:
+            contractor = repo.get_by_id(buyer_id)
+            if contractor is None:
+                raise ValidationError(
+                    "Nie znaleziono kontrahenta o podanym identyfikatorze — "
+                    "wybierz nabywcę z bazy IFG."
+                )
+        elif nip:
+            contractor = repo.get_by_nip(nip)
+            if contractor is None and self.contractor_service is not None:
                 try:
                     result = self.contractor_service.get_by_nip(nip, actor)
-                    buyer_id = result.get("id") or result.get("contractor_id")
-                    if buyer_id:
-                        buyer_id = UUID(str(buyer_id))
-                    if not name:
-                        name = result.get("name")
+                    cid = result.get("id") or result.get("contractor_id")
+                    contractor = repo.get_by_nip(nip)
+                    if contractor is None and cid:
+                        contractor = repo.get_by_id(UUID(str(cid)))
                 except Exception as exc:  # noqa: BLE001
                     logger.info("merge resolution REGON lookup failed for %s: %s", nip, exc)
 
+        if contractor is not None:
+            # Integralność: NIP i nazwa WYŁĄCZNIE ze zweryfikowanego kontrahenta.
+            # Nie łączymy NIP jednego rekordu z nazwą drugiego / free-text FE.
+            buyer_id = contractor.id
+            nip = _normalize_nip(contractor.nip) or nip
+            name = contractor.name
+        else:
+            # Brak kontrahenta w IFG — zachowaj NIP, nazwę tylko jako wskazówkę;
+            # commit i tak wymaga buyer_id (ręczne dodanie kontrahenta).
+            name = client_name
+            buyer_id = None
+            if not nip:
+                raise ValidationError(
+                    "Uzgodnienie wymaga NIP lub identyfikatora kontrahenta z bazy IFG."
+                )
+
         for row in rows:
-            if nip is not None:
-                row.nip = nip
-            if name is not None:
-                row.contractor_name = name
+            row.nip = nip
+            row.contractor_name = name
+            row.buyer_id = buyer_id
             if method is not None:
                 row.payment_method = method
             if due is not None:
                 row.due_date = due
-            if buyer_id is not None:
-                row.buyer_id = buyer_id
 
     def _revalidate_row_after_edit(
         self, row: InvoiceImportRowORM, batch: InvoiceImportBatchORM
@@ -581,8 +621,8 @@ class BatchImportService:
         if row.status in (ROW_SKIPPED, ROW_TECHNICAL):
             return
         msgs: list[str] = []
-        if not row.nip and not row.contractor_name:
-            msgs.append("Brak NIP i nazwy kontrahenta.")
+        if not row.nip and not row.buyer_id:
+            msgs.append("Brak NIP nabywcy — wymagane uzupełnienie lub wybór kontrahenta.")
         if row.payment_method is None or row.due_date is None:
             msgs.append("Wymagane uzupełnienie formy płatności i terminu.")
         if (
@@ -602,17 +642,32 @@ class BatchImportService:
             return
         if row.buyer_id or row.nip:
             row.status = ROW_READY
-            row.validation_messages_json = []
+            # Zachowaj ewentualne komunikaty akceptacji duplikatu
+            prior = [
+                m
+                for m in (row.validation_messages_json or [])
+                if "zaakceptowany przez użytkownika" in m
+            ]
+            row.validation_messages_json = prior
 
-    def unmerge_rows(self, batch_id: UUID, merge_group_id: UUID) -> None:
+    def unmerge_rows(
+        self, batch_id: UUID, merge_group_id: UUID
+    ) -> InvoiceImportBatchORM:
         batch = self.get_batch(batch_id)
         if batch.status == BATCH_COMMITTED:
             raise ConflictError("Seria zatwierdzona.")
+        touched = False
         for row in batch.rows:
             if row.merge_group_id == merge_group_id:
                 row.merge_group_id = None
+                touched = True
+                self._revalidate_row_after_edit(row, batch)
+        if not touched:
+            raise NotFoundError("Nie znaleziono grupy połączenia.")
+        self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
+        return batch
 
     # ------------------------------------------------------------------
     # Commit
@@ -646,9 +701,23 @@ class BatchImportService:
                 f"Identyczny plik został już zatwierdzony jako seria {other.public_id}."
             )
 
-        # Re-run duplicate detection + summary before commit (fresh state)
+        # Re-run duplicate detection + summary before commit (fresh state / plan version)
         self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
+        summary = batch.validation_summary_json or {}
+        if not summary.get("can_commit"):
+            reasons = list(summary.get("commit_block_reasons") or [])
+            if not reasons:
+                reasons = ["Seria nie jest gotowa do zatwierdzenia (can_commit=false)."]
+            raise ValidationError(
+                " ".join(reasons),
+                details={
+                    "reason": "commit_blocked",
+                    "commit_block_reasons": reasons,
+                    "counts": summary.get("counts"),
+                    "invoice_count": summary.get("invoice_count"),
+                },
+            )
 
         sales_rows = [r for r in batch.rows if r.status != ROW_TECHNICAL]
         # Każdy rekord sprzedażowy musi być: ready+included, skipped (FV), lub świadomie wykluczony
@@ -787,25 +856,27 @@ class BatchImportService:
             self.session.flush()
             raise
 
-    def acknowledge_duplicate(self, batch_id: UUID, row_id: UUID) -> InvoiceImportRowORM:
+    def acknowledge_duplicate(
+        self, batch_id: UUID, row_id: UUID
+    ) -> InvoiceImportBatchORM:
         """User consciously accepts potential duplicate → mark ready if otherwise ok."""
         batch = self.get_batch(batch_id)
         row = self.session.get(InvoiceImportRowORM, row_id)
         if row is None or row.batch_id != batch.id:
             raise NotFoundError("Nie znaleziono wiersza.")
-        if row.status != ROW_POTENTIAL_DUPLICATE:
-            return row
-        row.status = ROW_READY
-        msgs = [
-            m
-            for m in (row.validation_messages_json or [])
-            if "Potencjalny duplikat" not in m and "Podobieństwo" not in m
-        ]
-        msgs.append("Potencjalny duplikat zaakceptowany przez użytkownika.")
-        row.validation_messages_json = msgs
+        if row.status == ROW_POTENTIAL_DUPLICATE:
+            row.status = ROW_READY
+            msgs = [
+                m
+                for m in (row.validation_messages_json or [])
+                if "Potencjalny duplikat" not in m and "Podobieństwo" not in m
+            ]
+            msgs.append("Potencjalny duplikat zaakceptowany przez użytkownika.")
+            row.validation_messages_json = msgs
+            self._revalidate_row_after_edit(row, batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
-        return row
+        return batch
 
     # ------------------------------------------------------------------
     # Internals
@@ -1099,35 +1170,31 @@ class BatchImportService:
             row.status = ROW_NEEDS_INPUT
 
     def _flag_potential_duplicates(self, batch: InvoiceImportBatchORM) -> None:
-        """Wykryj podobieństwo do faktur spoza i z importera w oknie dat.
+        """Wykryj podobieństwo do faktur spoza importera — niezależnie od daty.
 
-        Kryteria: NIP + ilość + cena (+ stabilny identyfikator towaru / nazwa bazowa).
-        Nie wymaga identycznej daty wystawienia. Nie blokuje bezwarunkowo —
-        wymaga świadomej akceptacji (acknowledge) lub wykluczenia.
+        Kryteria (łącznie, nie wystarczy sam NIP+towar):
+        NIP + ilość pozycji + cena jednostkowa + rozpoznawalny towar.
+        Uwzględnia faktury wielopozycyjne (dopasowanie per pozycja).
+        Wymaga świadomej akceptacji lub wykluczenia.
         """
         params = batch.series_params_json
-        issue_date = date.fromisoformat(str(params["issue_date"]))
         unit_price = Decimal(str(params["unit_price"]))
         price_mode = str(params.get("price_mode") or "gross")
         warehouse_item = self._load_warehouse_item(UUID(str(params["warehouse_item_id"])))
-        product_token = (warehouse_item.isbn or warehouse_item.name or "").casefold().strip()
-        window_start = issue_date - timedelta(days=DUPLICATE_DATE_WINDOW_DAYS)
-        window_end = issue_date + timedelta(days=DUPLICATE_DATE_WINDOW_DAYS)
+        product_token = (warehouse_item.name or "").casefold().strip()
+        product_isbn = (warehouse_item.isbn or "").strip() or None
 
         stmt = (
             select(InvoiceORM)
             .options(selectinload(InvoiceORM.items))
             .where(
                 InvoiceORM.direction == "sale",
-                InvoiceORM.issue_date >= window_start,
-                InvoiceORM.issue_date <= window_end,
-                # exclude invoices already belonging to this draft batch (none yet)
                 or_(
                     InvoiceORM.import_batch_id.is_(None),
                     InvoiceORM.import_batch_id != batch.id,
                 ),
             )
-            .limit(500)
+            .limit(DUPLICATE_CANDIDATE_LIMIT)
         )
         candidates = list(self.session.execute(stmt).scalars())
 
@@ -1136,7 +1203,6 @@ class BatchImportService:
                 continue
             prior_msgs = list(row.validation_messages_json or [])
             if any("zaakceptowany przez użytkownika" in m for m in prior_msgs):
-                # świadome rozstrzygnięcie — nie flaguj ponownie
                 continue
             if not row.nip or row.quantity is None:
                 continue
@@ -1160,12 +1226,11 @@ class BatchImportService:
                     if not price_ok:
                         continue
                     item_name = str(item.name or "").casefold()
-                    # dopiski miejscowości („— Jesionowo”) nie wyłączają dopasowania
+                    base_name = product_token.split("—")[0].strip() if product_token else ""
                     base_ok = (
-                        not product_token
-                        or product_token in item_name
-                        or item_name.startswith(product_token.split("—")[0].strip())
-                        or (warehouse_item.isbn and warehouse_item.isbn == getattr(item, "isbn", None))
+                        (product_isbn and getattr(item, "isbn", None) == product_isbn)
+                        or (base_name and base_name in item_name)
+                        or (product_token and product_token in item_name)
                     )
                     if not base_ok:
                         continue
@@ -1174,8 +1239,6 @@ class BatchImportService:
                 if matched is not None:
                     break
             if matched is None:
-                continue
-            if row.status == ROW_ERROR:
                 continue
             totals = matched.totals_json or {}
             gross = totals.get("gross") or totals.get("brutto")
@@ -1193,21 +1256,20 @@ class BatchImportService:
                 f"z dnia {matched.issue_date}, kwota {gross}, "
                 f"status KSeF/IFG: {ksef}. Wymagane świadome rozstrzygnięcie."
             )
-            # nie nadpisuj amount_mismatch komunikatem — doklej i ustaw status duplikatu
-            # tylko gdy wiersz był ready / needs_input / już duplikatem
             if row.status in (
                 ROW_READY,
                 ROW_NEEDS_INPUT,
                 ROW_POTENTIAL_DUPLICATE,
                 ROW_AMOUNT_MISMATCH,
             ):
-                row.status = ROW_POTENTIAL_DUPLICATE
+                prior = list(row.validation_messages_json or [])
                 msgs = [
                     m
-                    for m in (row.validation_messages_json or [])
+                    for m in prior
                     if "Potencjalny duplikat" not in m and "Podobieństwo" not in m
                 ]
                 msgs.append(msg)
+                row.status = ROW_POTENTIAL_DUPLICATE
                 row.validation_messages_json = msgs
 
     def _refresh_batch_summary(self, batch: InvoiceImportBatchORM) -> None:
@@ -1242,6 +1304,27 @@ class BatchImportService:
             # legacy alias: skipped = no_invoice + excluded (nie technical)
             "skipped": len(no_invoice) + len(excluded),
         }
+        # Rozłączne kategorie sprzedażowe — suma MUSI = total
+        accounted = (
+            counts["ready"]
+            + counts["needs_input"]
+            + counts["amount_mismatch"]
+            + counts["potential_duplicate"]
+            + counts["error"]
+            + counts["no_invoice_needed"]
+            + counts["excluded"]
+        )
+        counts["accounted"] = accounted
+        counts["partition_ok"] = accounted == counts["total"]
+        if not counts["partition_ok"]:
+            logger.error(
+                "Batch %s counter partition broken: total=%s accounted=%s counts=%s",
+                batch.public_id,
+                counts["total"],
+                accounted,
+                counts,
+            )
+
         included = [r for r in sales if r.included and r.status == ROW_READY]
         qty = sum((Decimal(str(r.quantity or 0)) for r in included), Decimal("0"))
         net = sum((Decimal(str(r.computed_net or 0)) for r in included), Decimal("0"))
@@ -1249,14 +1332,76 @@ class BatchImportService:
         gross = sum((Decimal(str(r.computed_gross or 0)) for r in included), Decimal("0"))
         paid = sum((Decimal(str(r.amount_paid or 0)) for r in included), Decimal("0"))
         line_count = len(included)
-        groups: set[str] = set()
+        group_map: dict[str, list[InvoiceImportRowORM]] = {}
         singles = 0
         for r in included:
             if r.merge_group_id:
-                groups.add(str(r.merge_group_id))
+                group_map.setdefault(str(r.merge_group_id), []).append(r)
             else:
                 singles += 1
-        invoice_count = len(groups) + singles
+        invoice_count = len(group_map) + singles
+        plan_groups = []
+        for gid, grows in group_map.items():
+            g_qty = sum((Decimal(str(x.quantity or 0)) for x in grows), Decimal("0"))
+            g_gross = sum((Decimal(str(x.computed_gross or 0)) for x in grows), Decimal("0"))
+            g_paid = sum((Decimal(str(x.amount_paid or 0)) for x in grows), Decimal("0"))
+            primary = grows[0]
+            plan_groups.append(
+                {
+                    "merge_group_id": gid,
+                    "line_count": len(grows),
+                    "quantity": str(g_qty),
+                    "gross": str(_q2(g_gross) or 0),
+                    "amount_paid": str(_q2(g_paid) or 0),
+                    "remaining": str(_q2(g_gross - g_paid) or 0),
+                    "nip": primary.nip,
+                    "contractor_name": primary.contractor_name,
+                    "buyer_id": str(primary.buyer_id) if primary.buyer_id else None,
+                    "payment_method": primary.payment_method,
+                    "due_date": primary.due_date.isoformat() if primary.due_date else None,
+                    "localities": [x.locality for x in grows if x.locality],
+                    "row_ids": [str(x.id) for x in grows],
+                }
+            )
+
+        block_reasons: list[str] = []
+        if counts["unresolved"] > 0:
+            parts = []
+            if counts["needs_input"]:
+                parts.append(f"{counts['needs_input']} do uzupełnienia")
+            if counts["amount_mismatch"]:
+                parts.append(f"{counts['amount_mismatch']} z rozbieżnością kwot")
+            if counts["potential_duplicate"]:
+                parts.append(f"{counts['potential_duplicate']} potencjalnych duplikatów")
+            if counts["error"]:
+                parts.append(f"{counts['error']} z błędem")
+            block_reasons.append(
+                f"Nierozwiązane rekordy ({counts['unresolved']}): " + ", ".join(parts)
+            )
+        if counts["ready"] == 0:
+            block_reasons.append("Brak rekordów gotowych do wystawienia faktury.")
+        if not counts["partition_ok"]:
+            block_reasons.append(
+                f"Niespójne liczniki (suma kategorii {accounted} ≠ sprzedażowe {counts['total']})."
+            )
+        missing_buyer = [
+            r
+            for r in included
+            if not r.buyer_id
+        ]
+        if missing_buyer:
+            block_reasons.append(
+                f"{len(missing_buyer)} gotowych rekordów bez buyer_id — "
+                "uzupełnij kontrahenta w bazie IFG."
+            )
+
+        can_commit = (
+            counts["ready"] > 0
+            and counts["unresolved"] == 0
+            and counts["partition_ok"]
+            and not missing_buyer
+        )
+
         batch.validation_summary_json = {
             "counts": counts,
             "totals": {
@@ -1268,12 +1413,19 @@ class BatchImportService:
                 "remaining": str(_q2(gross - paid) or 0),
                 "line_count": line_count,
             },
+            "plan": {
+                "invoice_count": invoice_count,
+                "line_count": line_count,
+                "merge_groups": plan_groups,
+                "singleton_count": singles,
+            },
             "invoice_estimate": invoice_count,
             "invoice_count": invoice_count,
-            "can_commit": counts["ready"] > 0 and counts["unresolved"] == 0,
+            "can_commit": can_commit,
+            "commit_block_reasons": block_reasons,
         }
         if batch.status != BATCH_COMMITTED:
-            if counts["ready"] > 0 and counts["unresolved"] == 0:
+            if can_commit:
                 batch.status = BATCH_READY
             else:
                 batch.status = BATCH_DRAFT

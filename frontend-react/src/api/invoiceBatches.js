@@ -37,6 +37,7 @@ export const invoiceBatchesApi = {
   get: (batchId) =>
     client.get(`/invoice-batches/${batchId}`).then((r) => r.data),
 
+  /** Zwraca kanoniczny ImportBatchResponse (nie pojedynczy wiersz). */
   patchRow: (batchId, rowId, body) =>
     client.patch(`/invoice-batches/${batchId}/rows/${rowId}`, body).then((r) => r.data),
 
@@ -45,6 +46,7 @@ export const invoiceBatchesApi = {
       .post(`/invoice-batches/${batchId}/rows/${rowId}/acknowledge-duplicate`)
       .then((r) => r.data),
 
+  /** Zwraca kanoniczny ImportBatchResponse po połączeniu. */
   merge: (batchId, rowIds, resolution) =>
     client
       .post(`/invoice-batches/${batchId}/merge`, {
@@ -53,6 +55,7 @@ export const invoiceBatchesApi = {
       })
       .then((r) => r.data),
 
+  /** Zwraca kanoniczny ImportBatchResponse po rozłączeniu. */
   unmerge: (batchId, mergeGroupId) =>
     client
       .post(`/invoice-batches/${batchId}/unmerge/${mergeGroupId}`)

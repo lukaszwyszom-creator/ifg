@@ -29,6 +29,7 @@ class RowPatchRequest(BaseModel):
     locality: str | None = None
     contractor_name: str | None = None
     nip: str | None = None
+    buyer_id: UUID | None = None
     quantity: Decimal | None = None
     amount_paid: Decimal | None = None
     payment_raw: str | None = None
