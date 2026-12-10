@@ -82,26 +82,27 @@ Brak zmian historycznych FV; brak testowych zapisów na prod; KSeF nie inicjowan
 
 ## FINAL_REPO_SHA
 
-_(uzupełnione po merge PR)_
+`2d2c343bef0bab8edca5f95d003e8941ba520310` (merge PR #47 → production)
 
 ## FINAL_RUNTIME_SHA
 
-_(uzupełnione po deploy DS723+)_
+`2d2c343` na DS723+ (`bash scripts/deploy-ds723.sh`, bez SKIP_TESTS).  
+Migracja: `u1v2w3x4y5z6 → v2w3x4y5z6a7` (`pre_merge_snapshot_json`).
 
 ## PRODUCTION_HEALTH
 
-_(uzupełnione po deploy)_
+DS723+ `/health`: `status=ok`, `environment=production`, `app_name=IFG Faktury`, REGON configured.
 
 ## VERDICT
 
-**READY_FOR_DEPLOY** — E2E business PASS, suite PASS, buyer+unmerge+dupe+UX domknięte.  
+**DEPLOYED_TO_DS723.** Pełna suite PASS, E2E business PASS, deploy OK.  
 **PRODUCTION_VERIFIED** — dopiero po świadomej akceptacji użytkownika (nie oznaczane w tym GWO).
 
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
 
 ## Dowody BEFORE / MERGE / UNMERGE
