@@ -97,6 +97,17 @@ def is_effective_delivery_status(status: str | None) -> bool:
     return status in EFFECTIVE_DELIVERY_STATUSES
 
 
+def notification_mode(raw: str | None = None) -> str:
+    """Domyślnie TRIGGERED. Tylko jawne SWEEP zmienia ścieżkę. Literówka nie aktywuje sweepu."""
+    if raw is None:
+        from app.core.config import settings
+
+        raw = getattr(settings, "purchase_notification_mode", "TRIGGERED")
+    if not isinstance(raw, str):
+        return "TRIGGERED"
+    return "SWEEP" if raw.strip().upper() == "SWEEP" else "TRIGGERED"
+
+
 def notification_idempotency_key(invoice_ids: list[str]) -> str:
     """Klucz zbioru faktur. Nie zawiera typu triggera (auto/manual)."""
     joined = "\n".join(sorted({str(item) for item in invoice_ids if str(item)}))

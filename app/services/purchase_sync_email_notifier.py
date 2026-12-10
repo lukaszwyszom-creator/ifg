@@ -7,7 +7,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+from email.utils import make_msgid
+
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
@@ -21,10 +24,12 @@ from app.persistence.repositories.purchase_sync_notification_repository import (
 )
 from app.services.ksef_purchase_sync_audit import PurchaseSyncAudit
 from app.services.ksef_transmission_journal_service import KSeFTransmissionJournalService
+from app.services.purchase_notification_pool import load_purchase_notification_pool
 from app.services.purchase_sync_notify_config import (
     infer_session_slot_label,
     is_effective_delivery_status,
     notification_idempotency_key,
+    notification_mode,
     parse_notify_recipients,
     retry_delay_seconds,
     should_queue_purchase_notification,
@@ -81,7 +86,35 @@ class PurchaseSyncEmailNotifier:
         finished_at: datetime,
         dry_run: bool = False,
     ) -> PurchaseSyncNotificationORM | None:
-        """Tworzy jeden batch QUEUED dla zakończonego auto lub ręcznego syncu."""
+        """TRIGGERED: batch z faktur sesji. SWEEP: jeden snapshot poolu tylko po udanym auto."""
+        if notification_mode(getattr(settings, "purchase_notification_mode", None)) == "SWEEP":
+            return self._sweep_after_auto_success(
+                correlation_id=correlation_id,
+                operation_type=operation_type,
+                audit=audit,
+                started_at=started_at,
+                finished_at=finished_at,
+                dry_run=dry_run,
+            )
+        return self._enqueue_triggered_session(
+            correlation_id=correlation_id,
+            operation_type=operation_type,
+            audit=audit,
+            started_at=started_at,
+            finished_at=finished_at,
+            dry_run=dry_run,
+        )
+
+    def _enqueue_triggered_session(
+        self,
+        *,
+        correlation_id: UUID,
+        operation_type: KSeFOperationType,
+        audit: PurchaseSyncAudit,
+        started_at: datetime,
+        finished_at: datetime,
+        dry_run: bool,
+    ) -> PurchaseSyncNotificationORM | None:
         invoice_ids = [str(inv_id) for inv_id in audit.saved_invoice_ids]
         if not should_queue_purchase_notification(
             enabled=self._is_enabled(),
@@ -112,7 +145,69 @@ class PurchaseSyncEmailNotifier:
             )
             return None
 
-        gross_sum = self._compute_gross_sum([UUID(item) for item in fresh_ids])
+        return self._insert_queued_batch(
+            correlation_id=correlation_id,
+            invoice_ids=fresh_ids,
+            idempotency_key=idempotency_key,
+            started_at=started_at,
+            finished_at=finished_at,
+            recipients=recipients,
+            skipped_duplicates=audit.skipped_existing,
+            errors_count=audit.skipped_invalid + audit.skipped_error,
+        )
+
+    def _sweep_after_auto_success(
+        self,
+        *,
+        correlation_id: UUID,
+        operation_type: KSeFOperationType,
+        audit: PurchaseSyncAudit,
+        started_at: datetime,
+        finished_at: datetime,
+        dry_run: bool,
+    ) -> PurchaseSyncNotificationORM | None:
+        """Snapshot poolu. Faktura zatwierdzona po odczycie czeka na następny slot."""
+        if dry_run or audit.is_sync_incomplete() or operation_type != KSeFOperationType.PURCHASE_SYNC_AUTO:
+            return None
+        if not self._is_enabled():
+            return None
+        if self._repo.get_by_correlation_id(correlation_id) is not None:
+            return None
+        pool = load_purchase_notification_pool(self.session)
+        inflight = self._repo.blocking_invoice_ids()
+        fresh_ids = [invoice_id for invoice_id in pool.invoice_ids if invoice_id not in inflight]
+        if not fresh_ids:
+            return None
+        idempotency_key = notification_idempotency_key(fresh_ids)
+        if self._repo.get_by_idempotency_key(idempotency_key) is not None:
+            return None
+        recipients = self._resolve_recipients()
+        if not recipients:
+            logger.warning("PURCHASE_NOTIFICATION_SWEEP bez odbiorców — pomijam kolejkę.")
+            return None
+        return self._insert_queued_batch(
+            correlation_id=correlation_id,
+            invoice_ids=fresh_ids,
+            idempotency_key=idempotency_key,
+            started_at=started_at,
+            finished_at=finished_at,
+            recipients=recipients,
+            skipped_duplicates=0,
+            errors_count=0,
+        )
+
+    def _insert_queued_batch(
+        self,
+        *,
+        correlation_id: UUID,
+        invoice_ids: list[str],
+        idempotency_key: str,
+        started_at: datetime,
+        finished_at: datetime,
+        recipients: list[str],
+        skipped_duplicates: int,
+        errors_count: int,
+    ) -> PurchaseSyncNotificationORM | None:
         row = PurchaseSyncNotificationORM(
             id=uuid4(),
             correlation_id=correlation_id,
@@ -120,17 +215,24 @@ class PurchaseSyncEmailNotifier:
             sync_status="SUCCESS",
             started_at=started_at,
             finished_at=finished_at,
-            new_invoice_ids=fresh_ids,
-            invoice_count=len(fresh_ids),
+            new_invoice_ids=list(invoice_ids),
+            invoice_count=len(invoice_ids),
             idempotency_key=idempotency_key,
-            gross_sum=gross_sum,
-            skipped_duplicates=audit.skipped_existing,
-            errors_count=audit.skipped_invalid + audit.skipped_error,
+            gross_sum=self._compute_gross_sum([UUID(item) for item in invoice_ids]),
+            skipped_duplicates=skipped_duplicates,
+            errors_count=errors_count,
             recipient_email=",".join(recipients),
             max_attempts=settings.purchase_sync_notify_max_attempts,
             attempt_count=0,
         )
-        self._repo.add(row)
+        try:
+            with self.session.begin_nested():
+                self._repo.add(row)
+                self.session.flush()
+        except IntegrityError:
+            return self._repo.get_by_idempotency_key(idempotency_key) or self._repo.get_by_correlation_id(
+                correlation_id
+            )
         self._log_journal(
             correlation_id,
             event="enqueued",
@@ -139,7 +241,7 @@ class PurchaseSyncEmailNotifier:
         logger.info(
             "PURCHASE_SYNC_NOTIFY_ENQUEUED correlation_id=%s new_invoices=%d recipients=%d",
             correlation_id,
-            len(fresh_ids),
+            len(invoice_ids),
             len(recipients),
         )
         return row
@@ -190,11 +292,16 @@ class PurchaseSyncEmailNotifier:
         )
 
         try:
+            if not isinstance(row.smtp_message_id, str) or not row.smtp_message_id.strip():
+                domain = smtp_config.from_addr.split("@", 1)[1] if "@" in smtp_config.from_addr else None
+                row.smtp_message_id = make_msgid(domain=domain)
+                self.session.flush()
             message_id = send_email(
                 config=smtp_config,
                 to_addrs=recipients,
                 subject=subject,
                 body_text=body,
+                message_id=row.smtp_message_id,
             )
         except SmtpSendError as exc:
             error = str(exc)

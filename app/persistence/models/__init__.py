@@ -26,6 +26,7 @@ from app.persistence.models.ksef_session import KSeFSessionORM
 from app.persistence.models.ksef_source_document import KSeFSourceDocumentORM
 from app.persistence.models.ksef_source_fetch_attempt import KSeFSourceFetchAttemptORM
 from app.persistence.models.ksef_sync_state import KSeFSyncStateORM
+from app.persistence.models.purchase_notification_baseline import PurchaseNotificationBaselineORM
 from app.persistence.models.purchase_sync_notification import PurchaseSyncNotificationORM
 from app.persistence.models.payment_allocation import PaymentAllocationORM
 from app.persistence.models.stock import ProductORM, StockMovementORM, StockORM, WarehouseORM
