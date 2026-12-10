@@ -1,0 +1,572 @@
+{
+  "checks": [
+    {
+      "id": "flow-step1/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 640,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "flow-step1/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "flow-step1/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)",
+      "labelColor": "rgb(208, 213, 221)"
+    },
+    {
+      "id": "flow-step1/footer-visible",
+      "pass": true,
+      "footerBottom": 261.65625
+    },
+    {
+      "id": "flow-step1/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "flow-step1/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "flow-step1/compact-width",
+      "pass": true,
+      "width": 640
+    },
+    {
+      "id": "flow-step2/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 370,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "flow-step2/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "flow-step2/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)"
+    },
+    {
+      "id": "flow-step2/footer-visible",
+      "pass": true,
+      "footerBottom": 306.875
+    },
+    {
+      "id": "flow-step2/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "flow-step2/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "flow-step2/wide-width",
+      "pass": true,
+      "width": 1180
+    },
+    {
+      "id": "flow/edit-row",
+      "pass": true,
+      "value": "AlphaHF-EDIT"
+    },
+    {
+      "id": "flow-step3/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 600,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "flow-step3/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "flow-step3/dark-input",
+      "pass": true,
+      "skipped": true
+    },
+    {
+      "id": "flow-step3/footer-visible",
+      "pass": true,
+      "footerBottom": 349.421875
+    },
+    {
+      "id": "flow-step3/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "flow-step3/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "flow-step3/summary-width",
+      "pass": true,
+      "width": 720
+    },
+    {
+      "id": "flow/committed",
+      "pass": true,
+      "http": 200,
+      "batchStatus": "committed",
+      "invoiceCount": 3
+    },
+    {
+      "id": "flow/pdf-open",
+      "pass": true,
+      "url": null
+    },
+    {
+      "id": "advanced-1440-step1/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 400,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "advanced-1440-step1/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "advanced-1440-step1/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)",
+      "labelColor": "rgb(208, 213, 221)"
+    },
+    {
+      "id": "advanced-1440-step1/footer-visible",
+      "pass": true,
+      "footerBottom": 191.21875
+    },
+    {
+      "id": "advanced-1440-step1/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "advanced-1440-step1/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "advanced-1440-step2/no-sidebar-overlap",
+      "pass": false,
+      "overlap": true,
+      "dialogLeft": 130,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "advanced-1440-step2/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "advanced-1440-step2/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)"
+    },
+    {
+      "id": "advanced-1440-step2/footer-visible",
+      "pass": true,
+      "footerBottom": 216.875
+    },
+    {
+      "id": "advanced-1440-step2/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "advanced-1440-step2/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "advanced-1440-step3/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 360,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "advanced-1440-step3/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "advanced-1440-step3/dark-input",
+      "pass": true,
+      "skipped": true
+    },
+    {
+      "id": "advanced-1440-step3/footer-visible",
+      "pass": true,
+      "footerBottom": 259.421875
+    },
+    {
+      "id": "advanced-1440-step3/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "advanced-1440-step3/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "simple-1280x720-step1/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 320,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "simple-1280x720-step1/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "simple-1280x720-step1/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)",
+      "labelColor": "rgb(208, 213, 221)"
+    },
+    {
+      "id": "simple-1280x720-step1/footer-visible",
+      "pass": true,
+      "footerBottom": 101.21875
+    },
+    {
+      "id": "simple-1280x720-step1/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "simple-1280x720-step1/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "simple-1280x720/compact",
+      "pass": true,
+      "width": 640
+    },
+    {
+      "id": "simple-2560x1440-step1/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 960,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "simple-2560x1440-step1/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "simple-2560x1440-step1/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)",
+      "labelColor": "rgb(208, 213, 221)"
+    },
+    {
+      "id": "simple-2560x1440-step1/footer-visible",
+      "pass": true,
+      "footerBottom": 461.21875
+    },
+    {
+      "id": "simple-2560x1440-step1/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "simple-2560x1440-step1/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "simple-2560x1440/compact",
+      "pass": true,
+      "width": 640
+    },
+    {
+      "id": "advanced-1280x720-step1/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 320,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "advanced-1280x720-step1/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "advanced-1280x720-step1/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)",
+      "labelColor": "rgb(208, 213, 221)"
+    },
+    {
+      "id": "advanced-1280x720-step1/footer-visible",
+      "pass": true,
+      "footerBottom": 101.21875
+    },
+    {
+      "id": "advanced-1280x720-step1/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "advanced-1280x720-step1/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "advanced-1280x720/compact",
+      "pass": true,
+      "width": 640
+    },
+    {
+      "id": "advanced-2560x1440-step1/no-sidebar-overlap",
+      "pass": true,
+      "overlap": false,
+      "dialogLeft": 960,
+      "sidebarRight": 220,
+      "sidebarZ": "100"
+    },
+    {
+      "id": "advanced-2560x1440-step1/z-index",
+      "pass": true,
+      "backdropZ": "1200"
+    },
+    {
+      "id": "advanced-2560x1440-step1/dark-input",
+      "pass": true,
+      "inputBg": "rgb(15, 18, 24)",
+      "inputColor": "rgb(243, 244, 246)",
+      "labelColor": "rgb(208, 213, 221)"
+    },
+    {
+      "id": "advanced-2560x1440-step1/footer-visible",
+      "pass": true,
+      "footerBottom": 407.75
+    },
+    {
+      "id": "advanced-2560x1440-step1/dialog-dark",
+      "pass": true,
+      "dialogBg": "rgb(26, 29, 36)"
+    },
+    {
+      "id": "advanced-2560x1440-step1/gold-primary",
+      "pass": true,
+      "primaryBg": "rgb(201, 162, 39)"
+    },
+    {
+      "id": "advanced-2560x1440/compact",
+      "pass": true,
+      "width": 640
+    }
+  ],
+  "errors": [],
+  "flow": {
+    "editedLocality": "AlphaHF-EDIT",
+    "commitPayload": {
+      "status": 200,
+      "body": {
+        "id": "872b0718-db5d-49fc-aa9c-e17d4fed33a0",
+        "public_id": "IB-20261210-BD705E70",
+        "status": "committed",
+        "filename": "hotfix01_isolated_series_b.xlsx",
+        "file_sha256": "876a11e4ee80cd6e4e91e9af36de2b6f9aaedd7a8228dc515d15de907db97710",
+        "sheet_name": "SeriaHF2",
+        "detected_format": "xlsx",
+        "column_map": {
+          "nip": "NIP",
+          "notes": "Uwagi",
+          "fv_mark": "FV",
+          "locality": "Miejscowość",
+          "quantity": "Liczba egzemplarzy",
+          "amount_paid": "Wpłata",
+          "excel_gross": "Kwota brutto",
+          "payment_raw": "Termin i forma płatności",
+          "excel_balance": "Dług",
+          "contractor_name": "Nazwa parafii"
+        },
+        "series_params": {
+          "unit": "szt.",
+          "vat_rate": "5.00",
+          "sale_date": "2026-12-10",
+          "issue_date": "2026-12-10",
+          "price_mode": "gross",
+          "unit_price": "120",
+          "warehouse_item_id": "12bb16c5-c048-42c9-9469-2e8a265f0d4f"
+        },
+        "validation_summary": {
+          "counts": {
+            "total": 4,
+            "ready": 3,
+            "needs_input": 0,
+            "amount_mismatch": 0,
+            "potential_duplicate": 0,
+            "skipped": 1,
+            "error": 0
+          },
+          "totals": {
+            "quantity": "23.0000",
+            "net": "2628.58",
+            "vat": "131.42",
+            "gross": "2760.00",
+            "amount_paid": "1200.00",
+            "remaining": "1560.00"
+          },
+          "invoice_estimate": 3
+        },
+        "commit_summary": {
+          "invoice_count": 3,
+          "invoice_ids": [
+            "85af7c4f-a19c-4577-b01a-b329629f83a8",
+            "05de8fc0-04e9-4617-9224-0096803b689f",
+            "2596aa3b-a720-44e7-b283-28033aa02a97"
+          ],
+          "ksef_transmissions_initiated": 0
+        },
+        "created_at": "2026-12-10T22:23:47.978487Z",
+        "committed_at": "2026-12-10T22:23:50.640569Z",
+        "rows": [
+          {
+            "id": "38399383-e97e-4bf9-b702-86ecf5100a48",
+            "source_row_number": 2,
+            "status": "ready",
+            "included": true,
+            "merge_group_id": null,
+            "locality": "AlphaHF-EDIT",
+            "contractor_name": "Parafia HF2 A",
+            "nip": "8502002016",
+            "quantity": "10.0000",
+            "excel_gross": "1200.00",
+            "computed_gross": "1200.00",
+            "computed_net": "1142.86",
+            "computed_vat": "57.14",
+            "payment_raw": "fv-gotówka",
+            "payment_method": "cash",
+            "due_date": "2026-12-10",
+            "amount_paid": "1200.00",
+            "excel_balance": "0.00",
+            "notes": null,
+            "fv_mark": null,
+            "buyer_id": "29ed8172-eb7f-4e4a-9632-cdb6625cd200",
+            "invoice_id": "85af7c4f-a19c-4577-b01a-b329629f83a8",
+            "validation_messages": []
+          },
+          {
+            "id": "62428c99-8392-4b79-8aec-7ba2099dbb71",
+            "source_row_number": 3,
+            "status": "ready",
+            "included": true,
+            "merge_group_id": null,
+            "locality": "BetaHF",
+            "contractor_name": "Parafia HF2 B",
+            "nip": "8502002022",
+            "quantity": "5.0000",
+            "excel_gross": "600.00",
+            "computed_gross": "600.00",
+            "computed_net": "571.43",
+            "computed_vat": "28.57",
+            "payment_raw": "14 dni",
+            "payment_method": "transfer",
+            "due_date": "2026-12-24",
+            "amount_paid": "0.00",
+            "excel_balance": "600.00",
+            "notes": null,
+            "fv_mark": null,
+            "buyer_id": "0a50380d-d3a1-4eb3-9fee-d3e4b9d44cb9",
+            "invoice_id": "05de8fc0-04e9-4617-9224-0096803b689f",
+            "validation_messages": []
+          },
+          {
+            "id": "f1a984e5-2571-4bb7-ad81-793a87c196d7",
+            "source_row_number": 4,
+            "status": "ready",
+            "included": true,
+            "merge_group_id": null,
+            "locality": "GammaHF",
+            "contractor_name": "Parafia HF2 C",
+            "nip": "8502002039",
+            "quantity": "8.0000",
+            "excel_gross": "960.00",
+            "computed_gross": "960.00",
+            "computed_net": "914.29",
+            "computed_vat": "45.71",
+            "payment_raw": "21 dni",
+            "payment_method": "transfer",
+            "due_date": "2026-12-31",
+            "amount_paid": "0.00",
+            "excel_balance": "960.00",
+            "notes": null,
+            "fv_mark": null,
+            "buyer_id": "e7f6d1f2-0394-40df-a1a9-16acbdde5d07",
+            "invoice_id": "2596aa3b-a720-44e7-b283-28033aa02a97",
+            "validation_messages": []
+          },
+          {
+            "id": "a8463681-c948-4594-a9ed-49bbdd702964",
+            "source_row_number": 5,
+            "status": "skipped",
+            "included": false,
+            "merge_group_id": null,
+            "locality": null,
+            "contractor_name": "RAZEM",
+            "nip": null,
+            "quantity": "23.0000",
+            "excel_gross": "2760.00",
+            "computed_gross": null,
+            "computed_net": null,
+            "computed_vat": null,
+            "payment_raw": null,
+            "payment_method": null,
+            "due_date": null,
+            "amount_paid": "0.00",
+            "excel_balance": null,
+            "notes": null,
+            "fv_mark": null,
+            "buyer_id": null,
+            "invoice_id": null,
+            "validation_messages": [
+              "Pominięty (znak FV lub wiersz podsumowania)."
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
