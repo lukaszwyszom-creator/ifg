@@ -150,59 +150,66 @@ def get_batch(
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     _: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ImportBatchResponse:
-    return ImportBatchResponse.from_orm(service.get_batch(batch_id))
+    # Kanoniczny stan: odśwież summary przy odczycie szkicu (np. po Wznów)
+    return ImportBatchResponse.from_orm(service.load_canonical_batch(batch_id))
 
 
-@router.patch("/{batch_id}/rows/{row_id}", response_model=ImportRowResponse)
+@router.patch("/{batch_id}/rows/{row_id}", response_model=ImportBatchResponse)
 def patch_row(
     batch_id: UUID,
     row_id: UUID,
     body: RowPatchRequest,
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     actor: Annotated[AuthenticatedUser, Depends(get_current_user)],
-) -> ImportRowResponse:
+) -> ImportBatchResponse:
     patch = body.model_dump(exclude_unset=True)
     if "due_date" in patch and patch["due_date"] is not None:
         patch["due_date"] = patch["due_date"].isoformat()
-    row = service.update_row(batch_id, row_id, patch, actor)
-    return ImportRowResponse.from_orm_row(row)
+    if "buyer_id" in patch and patch["buyer_id"] is not None:
+        patch["buyer_id"] = str(patch["buyer_id"])
+    batch = service.update_row(batch_id, row_id, patch, actor)
+    return ImportBatchResponse.from_orm(batch)
 
 
-@router.post("/{batch_id}/rows/{row_id}/acknowledge-duplicate", response_model=ImportRowResponse)
+@router.post(
+    "/{batch_id}/rows/{row_id}/acknowledge-duplicate",
+    response_model=ImportBatchResponse,
+)
 def acknowledge_duplicate(
     batch_id: UUID,
     row_id: UUID,
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     _: Annotated[AuthenticatedUser, Depends(get_current_user)],
-) -> ImportRowResponse:
-    return ImportRowResponse.from_orm_row(
+) -> ImportBatchResponse:
+    return ImportBatchResponse.from_orm(
         service.acknowledge_duplicate(batch_id, row_id)
     )
 
 
-@router.post("/{batch_id}/merge")
+@router.post("/{batch_id}/merge", response_model=ImportBatchResponse)
 def merge_rows(
     batch_id: UUID,
     body: MergeRowsRequest,
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     actor: Annotated[AuthenticatedUser, Depends(get_current_user)],
-) -> dict[str, str]:
+) -> ImportBatchResponse:
     resolution = None
     if body.resolution is not None:
         resolution = body.resolution.model_dump(exclude_unset=True)
-    group_id = service.merge_rows(batch_id, body.row_ids, actor, resolution=resolution)
-    return {"merge_group_id": str(group_id)}
+    batch = service.merge_rows(batch_id, body.row_ids, actor, resolution=resolution)
+    return ImportBatchResponse.from_orm(batch)
 
 
-@router.post("/{batch_id}/unmerge/{merge_group_id}")
+@router.post("/{batch_id}/unmerge/{merge_group_id}", response_model=ImportBatchResponse)
 def unmerge_rows(
     batch_id: UUID,
     merge_group_id: UUID,
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     _: Annotated[AuthenticatedUser, Depends(get_current_user)],
-) -> dict[str, str]:
-    service.unmerge_rows(batch_id, merge_group_id)
-    return {"status": "ok"}
+) -> ImportBatchResponse:
+    return ImportBatchResponse.from_orm(
+        service.unmerge_rows(batch_id, merge_group_id)
+    )
 
 
 @router.post("/{batch_id}/commit", response_model=ImportBatchResponse)
