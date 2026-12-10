@@ -39,6 +39,8 @@ from app.services.pdf_service import (
     render_invoice_pdf,
     resolve_seller_bank_account_for_render,
 )
+from app.services.sales_report_pdf import render_sales_report_pdf, suggested_filename
+from app.services.sales_report_service import SalesReportFilters, SalesReportService
 from app.services.settings_service import SettingsService
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
@@ -162,6 +164,93 @@ def list_invoices(
         page=page,
         size=size,
         summary=summary,
+    )
+
+
+@router.get("/reports/sales/product-options")
+def sales_report_product_options(
+    issue_date_from: date = Query(...),
+    issue_date_to: date = Query(...),
+    session: Annotated[Session, Depends(get_db_session)] = ...,
+    _: Annotated[AuthenticatedUser, Depends(get_current_user)] = ...,
+):
+    """READ-ONLY: lista towarów (nazwa+JM) w zakresie dat do filtra zestawienia."""
+    from fastapi import HTTPException
+
+    if issue_date_from > issue_date_to:
+        raise HTTPException(
+            status_code=422,
+            detail="Zakres dat jest nieprawidłowy (data od > data do).",
+        )
+    options = SalesReportService(session).list_product_options(
+        issue_date_from=issue_date_from,
+        issue_date_to=issue_date_to,
+    )
+    return {"items": options}
+
+
+@router.get("/reports/sales.pdf")
+def sales_report_pdf(
+    issue_date_from: date = Query(...),
+    issue_date_to: date = Query(...),
+    number_from: str | None = Query(default=None),
+    number_to: str | None = Query(default=None),
+    product_key: str | None = Query(default=None),
+    payment_method: str | None = Query(
+        default=None, pattern="^(cash|transfer|other)$"
+    ),
+    ksef_status: str | None = Query(
+        default=None,
+        pattern="^(ready_for_submission|sending|accepted|rejected)$",
+    ),
+    sort_by: str = Query(default="number", pattern="^(number|buyer|product)$"),
+    series_id: str | None = Query(
+        default=None,
+        description="Reserved for future invoice series filter (ignored).",
+    ),
+    session: Annotated[Session, Depends(get_db_session)] = ...,
+    settings_service: Annotated[SettingsService, Depends(get_settings_service)] = ...,
+    _: Annotated[AuthenticatedUser, Depends(get_current_user)] = ...,
+) -> Response:
+    """READ-ONLY: szczegółowe zestawienie faktur sprzedaży (PDF A4 poziomo)."""
+    if issue_date_from > issue_date_to:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Zakres dat jest nieprawidłowy (data od > data do)."},
+        )
+    filters = SalesReportFilters(
+        issue_date_from=issue_date_from,
+        issue_date_to=issue_date_to,
+        number_from=(number_from or "").strip() or None,
+        number_to=(number_to or "").strip() or None,
+        product_key=(product_key or "").strip() or None,
+        payment_method=payment_method,
+        ksef_status=ksef_status,
+        sort_by=sort_by,
+        series_id=(series_id or "").strip() or None,
+    )
+    report = SalesReportService(session).build(filters)
+    company = settings_service.build_company_snapshot()
+    try:
+        pdf_bytes = render_sales_report_pdf(report, company=company)
+    except ImportError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": f"Generator PDF niedostępny: {exc}"},
+        )
+    except Exception as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Nie udało się wygenerować zestawienia PDF: {exc}"},
+        )
+    filename = suggested_filename(issue_date_from, issue_date_to)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

@@ -7,6 +7,7 @@ import VATSummary from '../../components/dashboard/VATSummary';
 import TransmissionTable from '../../components/dashboard/TransmissionTable';
 import InvoiceForm from '../../components/invoice/InvoiceForm';
 import InvoiceList from '../../components/invoice/InvoiceList';
+import SalesReportDialog from '../../components/invoice/SalesReportDialog';
 import Filters from '../../components/common/Filters';
 import { formatCurrencyPLN } from '../../utils/amountFormatting';
 import OpenInvoicesPanel from './OpenInvoicesPanel';
@@ -38,6 +39,7 @@ export default function AdvancedDashboard() {
   const [editLoadError, setEditLoadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [listRefreshKey, setListRefreshKey] = useState(0);
+  const [salesReportOpen, setSalesReportOpen] = useState(false);
   const openInvoiceRequestRef = useRef(0);
   const filters = useAppStore((s) => s.filters);
   const setFilters = useAppStore((s) => s.setFilters);
@@ -259,6 +261,22 @@ export default function AdvancedDashboard() {
                 />
               </div>
             )}
+            <div className={styles.salesReportBar}>
+              <button
+                type="button"
+                className={`btn ${styles.salesReportBtn}`}
+                onClick={() => setSalesReportOpen(true)}
+              >
+                Zestawienie PDF
+              </button>
+            </div>
+            <SalesReportDialog
+              open={salesReportOpen}
+              onClose={() => setSalesReportOpen(false)}
+              defaultMonthKey={filters?.month || ''}
+              defaultDateFrom={filters?.issue_date_from || ''}
+              defaultDateTo={filters?.issue_date_to || ''}
+            />
             <InvoiceList
               key={listRefreshKey}
               filters={filters}

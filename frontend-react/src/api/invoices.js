@@ -30,4 +30,14 @@ export const invoicesApi = {
   /** Zwraca binarne bajty PDF (application/pdf). */
   getPdf: (id) =>
     client.get(`/invoices/${id}/pdf`, { responseType: 'arraybuffer' }).then((r) => r.data),
+
+  /** Opcje towarów do filtra zestawienia sprzedaży (READ-ONLY). */
+  salesReportProductOptions: (params) =>
+    client.get('/invoices/reports/sales/product-options', { params }).then((r) => r.data),
+
+  /** Szczegółowe zestawienie faktur sprzedaży — PDF (READ-ONLY). */
+  getSalesReportPdf: (params) =>
+    client
+      .get('/invoices/reports/sales.pdf', { params, responseType: 'arraybuffer' })
+      .then((r) => r.data),
 };
