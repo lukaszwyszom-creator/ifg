@@ -92,6 +92,8 @@ def test_enqueue_when_saved_and_complete(monkeypatch) -> None:
     session = MagicMock()
     repo = MagicMock()
     repo.get_by_correlation_id.return_value = None
+    repo.get_by_idempotency_key.return_value = None
+    repo.blocking_invoice_ids.return_value = set()
     notifier = PurchaseSyncEmailNotifier(session, notification_repository=repo)
     monkeypatch.setattr(notifier, "_is_enabled", lambda: True)
     monkeypatch.setattr(notifier, "_resolve_recipients", lambda: ["ops@test"])

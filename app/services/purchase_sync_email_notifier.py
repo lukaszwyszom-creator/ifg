@@ -23,8 +23,11 @@ from app.services.ksef_purchase_sync_audit import PurchaseSyncAudit
 from app.services.ksef_transmission_journal_service import KSeFTransmissionJournalService
 from app.services.purchase_sync_notify_config import (
     infer_session_slot_label,
+    is_effective_delivery_status,
+    notification_idempotency_key,
     parse_notify_recipients,
     retry_delay_seconds,
+    should_queue_purchase_notification,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,19 +79,30 @@ class PurchaseSyncEmailNotifier:
         audit: PurchaseSyncAudit,
         started_at: datetime,
         finished_at: datetime,
+        dry_run: bool = False,
     ) -> PurchaseSyncNotificationORM | None:
-        """Tworzy wpis PENDING — bez bezpośredniej wysyłki."""
-        if not self._is_enabled():
-            return None
-        if operation_type != KSeFOperationType.PURCHASE_SYNC_AUTO:
-            return None
-        if audit.is_sync_incomplete():
-            return None
-        if audit.saved <= 0 or not audit.saved_invoice_ids:
+        """Tworzy jeden batch QUEUED dla zakończonego auto lub ręcznego syncu."""
+        invoice_ids = [str(inv_id) for inv_id in audit.saved_invoice_ids]
+        if not should_queue_purchase_notification(
+            enabled=self._is_enabled(),
+            operation_type=operation_type,
+            dry_run=dry_run,
+            sync_incomplete=audit.is_sync_incomplete(),
+            saved=audit.saved,
+            invoice_ids=invoice_ids,
+        ):
             return None
 
         existing = self._repo.get_by_correlation_id(correlation_id)
         if existing is not None:
+            return None
+
+        blocked = self._repo.blocking_invoice_ids()
+        fresh_ids = [inv_id for inv_id in invoice_ids if inv_id not in blocked]
+        if not fresh_ids:
+            return None
+        idempotency_key = notification_idempotency_key(fresh_ids)
+        if self._repo.get_by_idempotency_key(idempotency_key) is not None:
             return None
 
         recipients = self._resolve_recipients()
@@ -98,16 +112,17 @@ class PurchaseSyncEmailNotifier:
             )
             return None
 
-        gross_sum = self._compute_gross_sum(audit.saved_invoice_ids)
+        gross_sum = self._compute_gross_sum([UUID(item) for item in fresh_ids])
         row = PurchaseSyncNotificationORM(
             id=uuid4(),
             correlation_id=correlation_id,
-            status="PENDING",
+            status="QUEUED",
             sync_status="SUCCESS",
             started_at=started_at,
             finished_at=finished_at,
-            new_invoice_ids=[str(inv_id) for inv_id in audit.saved_invoice_ids],
-            invoice_count=len(audit.saved_invoice_ids),
+            new_invoice_ids=fresh_ids,
+            invoice_count=len(fresh_ids),
+            idempotency_key=idempotency_key,
             gross_sum=gross_sum,
             skipped_duplicates=audit.skipped_existing,
             errors_count=audit.skipped_invalid + audit.skipped_error,
@@ -124,7 +139,7 @@ class PurchaseSyncEmailNotifier:
         logger.info(
             "PURCHASE_SYNC_NOTIFY_ENQUEUED correlation_id=%s new_invoices=%d recipients=%d",
             correlation_id,
-            len(audit.saved_invoice_ids),
+            len(fresh_ids),
             len(recipients),
         )
         return row
@@ -137,7 +152,7 @@ class PurchaseSyncEmailNotifier:
         rows = self._repo.claim_processable(limit=limit)
         processed = 0
         for row in rows:
-            if row.notification_sent_at is not None:
+            if row.notification_sent_at is not None or is_effective_delivery_status(row.status):
                 continue
             if row.status == "FAILED_PERMANENT":
                 continue
@@ -175,7 +190,7 @@ class PurchaseSyncEmailNotifier:
         )
 
         try:
-            send_email(
+            message_id = send_email(
                 config=smtp_config,
                 to_addrs=recipients,
                 subject=subject,
@@ -200,13 +215,14 @@ class PurchaseSyncEmailNotifier:
             )
             return
 
-        self._repo.mark_sent(row)
+        self._repo.mark_sent(row, message_id=message_id)
         self._log_journal(
             row.correlation_id,
             event="sent",
             attempt_no=attempt_no,
             max_attempts=max_attempts,
             recipient_count=len(recipients),
+            message_id=message_id,
         )
         logger.info(
             "PURCHASE_SYNC_NOTIFY_SENT correlation_id=%s attempt=%d recipients=%d",
@@ -438,6 +454,7 @@ class PurchaseSyncEmailNotifier:
         recipient_count: int | None = None,
         error: str | None = None,
         retry_after_seconds: int | None = None,
+        message_id: str | None = None,
     ) -> None:
         if self._journal is None:
             return
@@ -447,8 +464,8 @@ class PurchaseSyncEmailNotifier:
             description = "Powiadomienie e-mail zakolejkowane."
             severity = KSeFSeverity.INFO
         elif event == "sent":
-            status = "email_sent"
-            description = "Powiadomienie e-mail wysłane."
+            status = "email_smtp_accepted"
+            description = "SMTP przyjął powiadomienie. Dostarczenie do skrzynki nie jest potwierdzone."
             severity = KSeFSeverity.SUCCESS
         elif event == "attempt_failed":
             status = "email_attempt_failed"
@@ -473,6 +490,10 @@ class PurchaseSyncEmailNotifier:
             metadata["max_attempts"] = max_attempts
         if recipient_count is not None:
             metadata["recipient_count"] = recipient_count
+        if event == "sent":
+            metadata["delivery_status"] = "SMTP_ACCEPTED"
+            if message_id:
+                metadata["smtp_message_id"] = message_id
         if retry_after_seconds is not None:
             metadata["retry_after"] = retry_after_seconds
 

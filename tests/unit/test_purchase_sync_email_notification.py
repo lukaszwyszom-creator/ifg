@@ -42,6 +42,7 @@ from app.persistence.repositories.purchase_sync_notification_repository import (
 )
 from app.services.ksef_purchase_sync_audit import PurchaseSyncAudit
 from app.services.purchase_sync_email_notifier import PurchaseSyncEmailNotifier
+from app.services.purchase_sync_notify_config import present_delivery_status
 
 
 def _settings_mock(**kwargs):
@@ -184,6 +185,7 @@ def test_enqueue_stores_snapshot(mock_settings, db_session: Session) -> None:
 @patch("app.services.purchase_sync_email_notifier.settings", new_callable=lambda: _settings_mock())
 @patch("app.services.purchase_sync_email_notifier.send_email")
 def test_first_attempt_success(mock_send, mock_settings, db_session: Session) -> None:
+    mock_send.return_value = "<accepted@test>"
     inv_id = _insert_purchase_invoice(db_session, number="FV/OK/2026")
     corr_id = uuid.uuid4()
     notifier = PurchaseSyncEmailNotifier(db_session)
@@ -200,7 +202,10 @@ def test_first_attempt_success(mock_send, mock_settings, db_session: Session) ->
     db_session.commit()
 
     row = db_session.execute(select(NotifyORM).where(NotifyORM.correlation_id == corr_id)).scalar_one()
-    assert row.status == "SENT"
+    assert row.status == "SMTP_ACCEPTED"
+    assert present_delivery_status(row.status) == "SMTP_ACCEPTED"
+    assert row.status != "DELIVERY_CONFIRMED"
+    assert row.smtp_message_id
     assert row.attempt_count == 1
     mock_send.assert_called_once()
 
@@ -261,7 +266,7 @@ def test_no_retry_before_next_attempt_at(mock_send, mock_settings, db_session: S
 @patch("app.services.purchase_sync_email_notifier.settings", new_callable=lambda: _settings_mock())
 @patch("app.services.purchase_sync_email_notifier.send_email")
 def test_retry_after_next_attempt_at(mock_send, mock_settings, db_session: Session) -> None:
-    mock_send.side_effect = [SmtpSendError("fail"), None]
+    mock_send.side_effect = [SmtpSendError("fail"), "<retry@test>"]
     inv_id = _insert_purchase_invoice(db_session, number="FV/RETRY/2026")
     corr_id = uuid.uuid4()
     notifier = PurchaseSyncEmailNotifier(db_session)
@@ -284,7 +289,8 @@ def test_retry_after_next_attempt_at(mock_send, mock_settings, db_session: Sessi
     notifier.process_pending()
     db_session.commit()
     row = db_session.execute(select(NotifyORM).where(NotifyORM.correlation_id == corr_id)).scalar_one()
-    assert row.status == "SENT"
+    assert row.status == "SMTP_ACCEPTED"
+    assert row.status != "DELIVERY_CONFIRMED"
     assert mock_send.call_count == 2
 
 
@@ -413,17 +419,19 @@ def test_fallback_legacy_email(mock_settings, db_session: Session) -> None:
 
 
 @patch("app.services.purchase_sync_email_notifier.settings", new_callable=lambda: _settings_mock())
-def test_manual_sync_no_enqueue(mock_settings, db_session: Session) -> None:
+def test_manual_sync_enqueues_like_auto(mock_settings, db_session: Session) -> None:
     inv_id = _insert_purchase_invoice(db_session, number="FV/MAN/2026")
     audit = _make_audit(saved_ids=[inv_id])
     notifier = PurchaseSyncEmailNotifier(db_session)
-    assert notifier.maybe_enqueue_after_sync(
+    row = notifier.maybe_enqueue_after_sync(
         correlation_id=uuid.uuid4(),
         operation_type=KSeFOperationType.PURCHASE_SYNC_MANUAL,
         audit=audit,
         started_at=datetime.now(UTC),
         finished_at=datetime.now(UTC),
-    ) is None
+    )
+    assert row is not None
+    assert row.status == "QUEUED"
 
 
 @patch("app.services.purchase_sync_email_notifier.settings", new_callable=lambda: _settings_mock())
