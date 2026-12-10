@@ -366,13 +366,13 @@
       "module": "CI / Test Suite",
       "type": "Process",
       "priority": "High",
-      "status": "OPEN",
+      "status": "DONE",
       "defer_reason": "Pełna suite pytest ma preexisting failures; deploy wymaga SKIP_TESTS=1. Naprawa suite jest poza zakresem HOTFIX edycji FV i nie powinna blokować krytycznej poprawki UX.",
       "description": "Ustabilizować pełną suite testów IFG (pytest unit/integration) i wyeliminować konieczność SKIP_TESTS=1 przy deploy-ds723. Zakres: inwentaryzacja faili preexisting, naprawa lub izolacja flaky/env-dependent, bramka CI zielona przed deployem bez skip.",
       "review_when": "Przy kolejnym GWO CI/CD lub przed następnym większym release wymagającym pełnej bramki testowej.",
       "source": "GWO-IFG-INVOICE-EDIT-UX-0001-HOTFIX-01 (user acceptance close + LAMUS)",
       "created_at": "2026-12-09",
-      "closed_at": null
+      "closed_at": "2026-12-10"
     },
     {
       "id": "GDD-0026",

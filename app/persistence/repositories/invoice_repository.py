@@ -215,22 +215,69 @@ class InvoiceRepository:
         return [ref for ref in rows if isinstance(ref, str) and ref]
 
     def get_next_sequence_number(self, year: int, month: int) -> int:
-        """Zlicza faktury w danym miesiącu i zwraca następny numer sekwencyjny."""
-        from datetime import date as _date
-        month_start = _date(year, month, 1)
-        if month == 12:
-            month_end = _date(year + 1, 1, 1)
-        else:
-            month_end = _date(year, month + 1, 1)
+        """Zwraca MAX(seq)+1 dla sale w miesiącu (luki po locked nie są wypełniane)."""
+        from app.services.invoice_number_policy import InvoiceNumberPolicy
 
-        stmt = select(func.count(InvoiceORM.id)).where(
+        month_start = date(year, month, 1)
+        if month == 12:
+            month_end = date(year + 1, 1, 1)
+        else:
+            month_end = date(year, month + 1, 1)
+
+        stmt = select(InvoiceORM.number_local).where(
             InvoiceORM.issue_date >= month_start,
             InvoiceORM.issue_date < month_end,
             InvoiceORM.number_local.isnot(None),
             InvoiceORM.direction == "sale",
         )
-        count = self.session.execute(stmt).scalar_one()
-        return count + 1
+        max_seq = 0
+        for number_local in self.session.execute(stmt).scalars():
+            parsed = InvoiceNumberPolicy.parse(number_local)
+            if parsed is None:
+                continue
+            seq, parsed_month, parsed_year = parsed
+            if parsed_month == month and parsed_year == year:
+                max_seq = max(max_seq, seq)
+        return max_seq + 1
+
+    def list_sale_in_month(self, year: int, month: int) -> list[Invoice]:
+        """Wszystkie faktury sale z issue_date w danym miesiącu (created_at ASC)."""
+        month_start = date(year, month, 1)
+        if month == 12:
+            month_end = date(year + 1, 1, 1)
+        else:
+            month_end = date(year, month + 1, 1)
+
+        stmt = (
+            select(InvoiceORM)
+            .where(
+                InvoiceORM.direction == "sale",
+                InvoiceORM.issue_date >= month_start,
+                InvoiceORM.issue_date < month_end,
+            )
+            .order_by(InvoiceORM.created_at.asc())
+        )
+        rows = list(self.session.execute(stmt).scalars())
+        return [InvoiceMapper.to_domain(orm) for orm in rows]
+
+    def update_number_local(self, invoice_id: UUID, number_local: str) -> Invoice:
+        orm = self.session.get(InvoiceORM, invoice_id)
+        if orm is None:
+            from app.core.exceptions import NotFoundError
+
+            raise NotFoundError(f"Nie znaleziono faktury {invoice_id}.")
+        orm.number_local = number_local
+        self.session.flush()
+        return InvoiceMapper.to_domain(orm)
+
+    def delete_by_id(self, invoice_id: UUID) -> None:
+        orm = self.session.get(InvoiceORM, invoice_id)
+        if orm is None:
+            from app.core.exceptions import NotFoundError
+
+            raise NotFoundError(f"Nie znaleziono faktury {invoice_id}.")
+        self.session.delete(orm)
+        self.session.flush()
 
     def list_all(self) -> list:
         """Zwraca wszystkie faktury jako obiekty ORM (do matchingu płatności)."""

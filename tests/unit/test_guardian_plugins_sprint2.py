@@ -128,7 +128,7 @@ class TestPluginLoader:
         assert names == {"core", "ifg"}
         assert registry.resolve_workflow("core.ping") is not None
         assert registry.resolve_workflow("ifg.doctor") is not None
-        assert registry.workflow_registry.count_for_plugin("ifg") == 5
+        assert registry.workflow_registry.count_for_plugin("ifg") == 8
 
 
 class TestCorePlugin:
@@ -152,20 +152,28 @@ class TestIFGPlugin:
         assert plugin.version == "1.0.0"
 
     def test_workflows_contains_all_ifg_workflows(self):
-        ids = [wf.id for wf in IFGPlugin().workflows()]
+        workflows = IFGPlugin().workflows()
+        ids = [wf.id for wf in workflows]
         assert ids == [
             "ifg.doctor",
             "ifg.release.plan",
+            "ifg.smtp.check",
+            "ifg.smtp.test",
+            "ifg.env.reload",
             "ifg.release.evaluate",
             "ifg.deploy.run",
             "ifg.container.cutover",
         ]
-        assert IFGPlugin().workflows()[1].depends_on == ["ifg.doctor"]
-        release_evaluate = IFGPlugin().workflows()[2]
-        assert release_evaluate.depends_on == ["ifg.doctor"]
-        deploy = IFGPlugin().workflows()[3]
-        assert deploy.depends_on == ["ifg.release.plan"]
-        assert deploy.mutating is True
+        by_id = {wf.id: wf for wf in workflows}
+        assert by_id["ifg.release.plan"].depends_on == ["ifg.doctor"]
+        assert by_id["ifg.release.evaluate"].depends_on == ["ifg.doctor"]
+        # Kontrakt Sprint 5B+: deploy.run zależy od plan + evaluate.
+        assert by_id["ifg.deploy.run"].depends_on == [
+            "ifg.release.plan",
+            "ifg.release.evaluate",
+        ]
+        assert by_id["ifg.deploy.run"].mutating is True
+
 
 
 class TestWorkflowDiscovery:
@@ -199,4 +207,4 @@ class TestPluginListCLI:
         assert "IFG" in output
         assert "version: 1.0.0" in output
         assert "workflows: 2" in output
-        assert "workflows: 5" in output
+        assert "workflows: 8" in output
