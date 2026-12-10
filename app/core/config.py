@@ -110,12 +110,21 @@ class Settings(BaseSettings):
     purchase_sync_notify_max_attempts: int = Field(
         default=5, alias="PURCHASE_SYNC_NOTIFY_MAX_ATTEMPTS"
     )
+    # TRIGGERED zachowuje obecną kolejkę sesji. SWEEP jest wyłączony, dopóki env go nie ustawi.
+    purchase_notification_mode: str = Field(default="TRIGGERED", alias="PURCHASE_NOTIFICATION_MODE")
     smtp_host: str | None = Field(default=None, alias="SMTP_HOST")
     smtp_port: int = Field(default=587, alias="SMTP_PORT")
     smtp_user: str | None = Field(default=None, alias="SMTP_USER")
     smtp_password: str | None = Field(default=None, alias="SMTP_PASSWORD")
     smtp_from: str | None = Field(default=None, alias="SMTP_FROM")
     smtp_use_tls: bool = Field(default=True, alias="SMTP_USE_TLS")
+
+    @field_validator("purchase_notification_mode", mode="before")
+    @classmethod
+    def _normalize_purchase_notification_mode(cls, value: object) -> str:
+        if not isinstance(value, str):
+            return "TRIGGERED"
+        return "SWEEP" if value.strip().upper() == "SWEEP" else "TRIGGERED"
 
     @field_validator(
         "seller_nip",

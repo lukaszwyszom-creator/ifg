@@ -73,6 +73,7 @@ def send_email(
     to_addrs: str | list[str],
     subject: str,
     body_text: str,
+    message_id: str | None = None,
 ) -> str:
     """Wysyła wiadomość i zwraca Message-ID. Nie loguje treści ani sekretów."""
     recipients = [to_addrs] if isinstance(to_addrs, str) else list(to_addrs)
@@ -86,7 +87,8 @@ def send_email(
         raise SmtpSendError(str(exc)) from exc
 
     domain = envelope_from.split("@", 1)[1] if "@" in envelope_from else None
-    message_id = make_msgid(domain=domain)
+    if not isinstance(message_id, str) or not message_id.strip():
+        message_id = make_msgid(domain=domain)
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = from_header
