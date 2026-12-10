@@ -100,7 +100,7 @@ class SalesReportFilters:
     payment_method: str | None = None  # cash|transfer|other|None=all
     ksef_status: str | None = None  # InvoiceStatus value or None=all
     sort_by: str = "number"  # number|buyer|product
-    series_id: str | None = None  # reserved for future serial issuance
+    series_id: str | None = None  # invoice_import_batches.public_id
 
 
 @dataclass
@@ -205,13 +205,39 @@ class SalesReportService:
 
         orms = self._load_sale_invoices(filters.issue_date_from, filters.issue_date_to)
         filter_notes: list[str] = []
+        series_batch_id = None
         if filters.series_id:
-            # Architecture hook only — series issuance not implemented in this GWO.
-            filter_notes.append(
-                "Filtr serii faktur zarezerwowany na przyszłość (obecnie ignorowany)."
-            )
+            from uuid import UUID as _UUID
+
+            from app.persistence.models.invoice_import_batch import InvoiceImportBatchORM
+
+            series_key = (filters.series_id or "").strip()
+            batch = self._session.execute(
+                select(InvoiceImportBatchORM).where(
+                    InvoiceImportBatchORM.public_id == series_key
+                )
+            ).scalar_one_or_none()
+            if batch is None:
+                try:
+                    batch = self._session.get(InvoiceImportBatchORM, _UUID(series_key))
+                except Exception:
+                    batch = None
+            if batch is None:
+                filter_notes.append(
+                    f"Nie znaleziono serii importu '{series_key}' — pusty wynik."
+                )
+                series_batch_id = _UUID("00000000-0000-0000-0000-000000000000")
+            else:
+                series_batch_id = batch.id
+                filter_notes.append(f"Filtr serii: {batch.public_id}")
 
         invoices = [orm for orm in orms if self._matches_invoice_filters(orm, filters)]
+        if series_batch_id is not None:
+            invoices = [
+                orm
+                for orm in invoices
+                if getattr(orm, "import_batch_id", None) == series_batch_id
+            ]
 
         product_filter_note = None
         if filters.product_key:

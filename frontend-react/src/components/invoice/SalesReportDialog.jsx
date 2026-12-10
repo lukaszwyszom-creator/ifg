@@ -97,6 +97,7 @@ export default function SalesReportDialog({
   const [paymentMethod, setPaymentMethod] = useState('');
   const [ksefStatus, setKsefStatus] = useState('');
   const [sortBy, setSortBy] = useState('number');
+  const [seriesId, setSeriesId] = useState('');
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -113,6 +114,7 @@ export default function SalesReportDialog({
     setPaymentMethod('');
     setKsefStatus('');
     setSortBy('number');
+    setSeriesId('');
     setError('');
   }, [open, defaultMonthKey, defaultDateFrom, defaultDateTo]);
 
@@ -162,13 +164,13 @@ export default function SalesReportDialog({
         issue_date_from: dateFrom,
         issue_date_to: dateTo,
         sort_by: sortBy,
-        // series_id reserved for future serial issuance — intentionally omitted
       };
       if (numberFrom.trim()) params.number_from = numberFrom.trim();
       if (numberTo.trim()) params.number_to = numberTo.trim();
       if (productKey) params.product_key = productKey;
       if (paymentMethod) params.payment_method = paymentMethod;
       if (ksefStatus) params.ksef_status = ksefStatus;
+      if (seriesId.trim()) params.series_id = seriesId.trim();
 
       const buf = await invoicesApi.getSalesReportPdf(params);
       const filename = `IFG_Zestawienie_sprzedazy_${dateFrom}_${dateTo}.pdf`;
@@ -193,6 +195,7 @@ export default function SalesReportDialog({
     paymentMethod,
     ksefStatus,
     sortBy,
+    seriesId,
     onClose,
   ]);
 
@@ -283,6 +286,15 @@ export default function SalesReportDialog({
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
             </select>
+          </label>
+          <label className={styles.field}>
+            <span>Identyfikator serii</span>
+            <input
+              type="text"
+              placeholder="np. IB-20261210-A1B2C3D4"
+              value={seriesId}
+              onChange={(e) => setSeriesId(e.target.value)}
+            />
           </label>
         </div>
 

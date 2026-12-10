@@ -48,6 +48,12 @@ class InvoiceORM(Base):
     advance_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
     # Kierunek dokumentu: 'sale' (domyślnie — faktury sprzedaży) | 'purchase'
     direction: Mapped[str] = mapped_column(String(8), nullable=False, server_default="sale", index=True)
+    import_batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("invoice_import_batches.id"),
+        nullable=True,
+        index=True,
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

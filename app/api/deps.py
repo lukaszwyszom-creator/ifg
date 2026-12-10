@@ -208,6 +208,22 @@ def get_payment_service(
     )
 
 
+def get_invoice_batch_import_service(
+    session: Annotated[Session, Depends(get_db_session)],
+    invoice_service: Annotated[InvoiceService, Depends(get_invoice_service)],
+    payment_service: Annotated[PaymentService, Depends(get_payment_service)],
+    contractor_service: Annotated[ContractorService, Depends(get_contractor_service)],
+) -> "BatchImportService":
+    from app.services.batch_import.batch_import_service import BatchImportService
+
+    return BatchImportService(
+        session=session,
+        invoice_service=invoice_service,
+        payment_service=payment_service,
+        contractor_service=contractor_service,
+    )
+
+
 def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(http_bearer)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],

@@ -24,6 +24,8 @@ dependencies = [
     "weasyprint>=63.0",
     "zeep>=4.3,<5.0",
     "segno>=1.6,<2.0",
+    "openpyxl>=3.1,<4.0",
+    "xlrd>=2.0,<3.0",
 ]
 
 [project.optional-dependencies]
