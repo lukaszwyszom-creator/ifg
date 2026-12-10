@@ -86,25 +86,26 @@ Brak zmian historycznych danych księgowych; testowe serie tylko lokalnie; KSeF 
 
 ## FINAL_REPO_SHA
 
-_(uzupełnione po merge)_
+`72d5facb104d5888508e18d761d82ab8298b6b7b` (merge PR #45 → production)
 
 ## FINAL_RUNTIME_SHA
 
-_(uzupełnione po deploy DS723+)_
+`72d5fac` na DS723+ (deploy-ds723.sh, bez SKIP_TESTS)
 
 ## PRODUCTION_HEALTH
 
-Lokalnie: `/health` OK po rebuild API. DS723+: deploy w toku / po deploy.
+DS723+ `/health`: `status=ok`, `environment=production`. Runtime zawiera `DUPLICATE_CANDIDATE_LIMIT`.
 
 ## VERDICT
 
-**READY_FOR_DEPLOY** po review/PR. **PRODUCTION_VERIFIED** dopiero po akceptacji użytkownika na produkcji.
+**DEPLOYED_TO_DS723.** Pełna suite PASS, E2E business PASS, deploy OK.  
+**PRODUCTION_VERIFIED** — dopiero po świadomej akceptacji użytkownika na produkcji (nie oznaczane w tym GWO).
 
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
 
 ## Dowody BEFORE / AFTER
