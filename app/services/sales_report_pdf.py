@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import html
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from app.services.sales_report_service import (
     KSEF_STATUS_LABELS,
+    SalesReportLine,
     SalesReportResult,
 )
 
@@ -59,6 +60,17 @@ def _fmt_date(d, *, with_year: bool) -> str:
     return d.strftime("%d.%m")
 
 
+def _fmt_due_date(due: date | None, issue: date | None, *, multi_year_report: bool) -> str:
+    """Full date when due year differs from issue year (or report spans years)."""
+    if due is None:
+        return "—"
+    if multi_year_report:
+        return _fmt_date(due, with_year=True)
+    if issue is not None and due.year != issue.year:
+        return _fmt_date(due, with_year=True)
+    return _fmt_date(due, with_year=False)
+
+
 def _vat_label(rate: Decimal) -> str:
     """Normalize legacy fraction rates (0.23) and percent rates (23) for display."""
     try:
@@ -72,6 +84,23 @@ def _vat_label(rate: Decimal) -> str:
         return f"{int(d)}%"
     text = format(d.normalize(), "f").rstrip("0").rstrip(".")
     return f"{text.replace('.', ',')}%"
+
+
+def _group_lines_by_invoice(lines: list[SalesReportLine]) -> list[list[SalesReportLine]]:
+    groups: list[list[SalesReportLine]] = []
+    current: list[SalesReportLine] = []
+    current_id = None
+    for ln in lines:
+        if current_id is None or ln.invoice_id != current_id or ln.is_first_of_invoice:
+            if current:
+                groups.append(current)
+            current = [ln]
+            current_id = ln.invoice_id
+        else:
+            current.append(ln)
+    if current:
+        groups.append(current)
+    return groups
 
 
 def render_sales_report_html(
@@ -141,58 +170,68 @@ def render_sales_report_html(
 
     currency_label = ", ".join(report.currencies) if report.currencies else "PLN"
 
-    rows_html: list[str] = []
+    invoice_groups = _group_lines_by_invoice(report.lines)
+    tbody_parts: list[str] = []
     zebra = False
-    for ln in report.lines:
-        if ln.is_first_of_invoice:
-            zebra = not zebra
+    for group in invoice_groups:
+        zebra = not zebra
         row_class = "inv-a" if zebra else "inv-b"
-        if ln.is_first_of_invoice:
-            inv_cell = (
-                f"<div class='inv-num'>{_esc(ln.number_local)}</div>"
-                f"<div class='inv-meta'>{_esc(_fmt_date(ln.issue_date, with_year=multi_year))}"
-                f" · {_esc(ln.ksef_status_label)}</div>"
-            )
-            buyer_cell = (
-                f"<div class='buyer-name'>{_esc(ln.buyer_name)}</div>"
-                f"<div class='buyer-nip'>NIP {_esc(ln.buyer_nip)}</div>"
-            )
-            pay_cell = _esc(ln.payment_method_label)
-            paid_cell = _esc(_pl_money(ln.paid_amount))
-            rem_cell = _esc(_pl_money(ln.remaining_amount))
-            due_cell = _esc(_fmt_date(ln.due_date, with_year=multi_year))
-            lp_cell = str(ln.invoice_index)
-        else:
-            inv_cell = "<div class='cont'>↳ kont.</div>"
-            buyer_cell = ""
-            pay_cell = ""
-            paid_cell = ""
-            rem_cell = ""
-            due_cell = ""
-            lp_cell = ""
+        rows_html: list[str] = []
+        for ln in group:
+            if ln.is_first_of_invoice:
+                inv_cell = (
+                    f"<div class='inv-num'>{_esc(ln.number_local)}</div>"
+                    f"<div class='inv-meta'>{_esc(_fmt_date(ln.issue_date, with_year=multi_year))}"
+                    f" · {_esc(ln.ksef_status_label)}</div>"
+                )
+                buyer_cell = (
+                    f"<div class='buyer-name'>{_esc(ln.buyer_name)}</div>"
+                    f"<div class='buyer-nip'>NIP {_esc(ln.buyer_nip)}</div>"
+                )
+                pay_cell = _esc(ln.payment_method_label)
+                paid_cell = _esc(_pl_money(ln.paid_amount))
+                rem_cell = _esc(_pl_money(ln.remaining_amount))
+                due_cell = _esc(
+                    _fmt_due_date(ln.due_date, ln.issue_date, multi_year_report=multi_year)
+                )
+                lp_cell = str(ln.invoice_index)
+            else:
+                # ASCII-safe continuation marker (avoids broken glyph rendering).
+                inv_cell = "<div class='cont'>(kont.)</div>"
+                buyer_cell = ""
+                pay_cell = ""
+                paid_cell = ""
+                rem_cell = ""
+                due_cell = ""
+                lp_cell = ""
 
-        rows_html.append(
-            f"<tr class='{row_class}'>"
-            f"<td class='c'>{lp_cell}</td>"
-            f"<td>{inv_cell}</td>"
-            f"<td>{buyer_cell}</td>"
-            f"<td class='wrap'>{_esc(ln.product_name)}</td>"
-            f"<td class='n'>{_esc(_pl_qty(ln.quantity))}&nbsp;{_esc(ln.unit)}</td>"
-            f"<td class='n'>{_esc(_pl_money(ln.unit_price_net))}</td>"
-            f"<td class='n'>{_esc(_pl_money(ln.line_net))}</td>"
-            f"<td class='c'>{_esc(_vat_label(ln.vat_rate))}</td>"
-            f"<td class='n'>{_esc(_pl_money(ln.line_vat))}</td>"
-            f"<td class='n'>{_esc(_pl_money(ln.line_gross))}</td>"
-            f"<td class='c'>{pay_cell}</td>"
-            f"<td class='n'>{paid_cell}</td>"
-            f"<td class='n'>{rem_cell}</td>"
-            f"<td class='c'>{due_cell}</td>"
-            f"</tr>"
+            rows_html.append(
+                f"<tr class='{row_class}'>"
+                f"<td class='c'>{lp_cell}</td>"
+                f"<td>{inv_cell}</td>"
+                f"<td class='buyer'>{buyer_cell}</td>"
+                f"<td class='wrap'>{_esc(ln.product_name)}</td>"
+                f"<td class='n'>{_esc(_pl_qty(ln.quantity))}&nbsp;{_esc(ln.unit)}</td>"
+                f"<td class='n'>{_esc(_pl_money(ln.unit_price_net))}</td>"
+                f"<td class='n'>{_esc(_pl_money(ln.line_net))}</td>"
+                f"<td class='c'>{_esc(_vat_label(ln.vat_rate))}</td>"
+                f"<td class='n'>{_esc(_pl_money(ln.line_vat))}</td>"
+                f"<td class='n money-emph'>{_esc(_pl_money(ln.line_gross))}</td>"
+                f"<td class='c'>{pay_cell}</td>"
+                f"<td class='n'>{paid_cell}</td>"
+                f"<td class='n money-emph'>{rem_cell}</td>"
+                f"<td class='c due'>{due_cell}</td>"
+                f"</tr>"
+            )
+        tbody_parts.append(
+            f"<tbody class='invoice-group'>{''.join(rows_html)}</tbody>"
         )
 
-    if not rows_html:
-        rows_html.append(
-            "<tr><td colspan='14' class='empty'>Brak faktur spełniających wybrane kryteria.</td></tr>"
+    if not tbody_parts:
+        tbody_parts.append(
+            "<tbody><tr><td colspan='14' class='empty'>"
+            "Brak faktur spełniających wybrane kryteria."
+            "</td></tr></tbody>"
         )
 
     multi_currency = len(report.currencies or []) > 1
@@ -207,7 +246,7 @@ def render_sales_report_html(
             f"<td class='n'>{_esc(_pl_qty(p.quantity))}&nbsp;{_esc(p.unit)}</td>"
             f"<td class='n'>{_esc(_pl_money(p.net))}</td>"
             f"<td class='n'>{_esc(_pl_money(p.vat))}</td>"
-            f"<td class='n'>{_esc(_pl_money(p.gross))}</td>"
+            f"<td class='n money-emph'>{_esc(_pl_money(p.gross))}</td>"
             "</tr>"
         )
     if not product_rows:
@@ -215,23 +254,23 @@ def render_sales_report_html(
             "<tr><td colspan='5' class='empty'>Brak pozycji towarowych.</td></tr>"
         )
 
-    financial_blocks: list[str] = []
+    financial_panels: list[str] = []
     for currency in report.currencies or ["PLN"]:
         t = report.totals_by_currency.get(currency, {})
         decl = report.declared_payment_totals.get(currency, {})
         recv = report.received_payment_totals.get(currency, {})
         inv_cnt = int(t.get("invoice_count") or 0)
-        financial_blocks.append(
+        financial_panels.append(
             f"""
-            <div class="fin-block">
+            <div class="fin-panel">
               <h3>Podsumowanie finansowe — {_esc(currency)}</h3>
               <table class="sum">
                 <tr><td>Liczba faktur</td><td class="n">{inv_cnt}</td></tr>
                 <tr><td>Sprzedaż netto</td><td class="n">{_esc(_pl_money(t.get('net')))}</td></tr>
                 <tr><td>VAT</td><td class="n">{_esc(_pl_money(t.get('vat')))}</td></tr>
-                <tr><td>Sprzedaż brutto</td><td class="n">{_esc(_pl_money(t.get('gross')))}</td></tr>
+                <tr><td>Sprzedaż brutto</td><td class="n money-emph">{_esc(_pl_money(t.get('gross')))}</td></tr>
                 <tr><td>Suma wpłat</td><td class="n">{_esc(_pl_money(t.get('paid')))}</td></tr>
-                <tr><td>Pozostało do zapłaty</td><td class="n">{_esc(_pl_money(t.get('remaining')))}</td></tr>
+                <tr><td>Pozostało do zapłaty</td><td class="n money-emph">{_esc(_pl_money(t.get('remaining')))}</td></tr>
               </table>
               <div class="fin-grid">
                 <div>
@@ -256,20 +295,10 @@ def render_sales_report_html(
             """
         )
 
-    ksef_lines = "".join(
-        f"<tr><td>{_esc(KSEF_STATUS_LABELS.get(st, st))}</td>"
-        f"<td class='n'>{cnt}</td></tr>"
+    ksef_bits = " · ".join(
+        f"{KSEF_STATUS_LABELS.get(st, st)}: {cnt}"
         for st, cnt in sorted(report.ksef_status_counts.items())
-    )
-    ksef_block = f"""
-            <div class="fin-block">
-              <h3>Liczba faktur według statusów KSeF</h3>
-              <table class="sum">
-                {ksef_lines or "<tr><td colspan='2' class='empty'>—</td></tr>"}
-              </table>
-            </div>
-            """
-    financial_blocks.append(ksef_block)
+    ) or "—"
 
     notes_html = "".join(f"<li>{_esc(n)}</li>" for n in report.filter_notes)
 
@@ -281,10 +310,10 @@ def render_sales_report_html(
 <style>
   @page {{
     size: A4 landscape;
-    margin: 12mm 10mm 14mm 10mm;
+    margin: 10mm 10mm 12mm 10mm;
     @bottom-center {{
       content: "Strona " counter(page) " / " counter(pages);
-      font-size: 8pt;
+      font-size: 7.5pt;
       color: #444;
       font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
     }}
@@ -293,36 +322,36 @@ def render_sales_report_html(
   body {{
     margin: 0;
     font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
-    font-size: 8.5pt;
+    font-size: 8pt;
     color: #111;
     background: #fff;
   }}
   h1 {{
-    font-size: 16pt;
-    margin: 0 0 4pt 0;
+    font-size: 14pt;
+    margin: 0 0 2pt 0;
     font-weight: 700;
   }}
-  h2 {{ font-size: 11pt; margin: 14pt 0 6pt; }}
-  h3 {{ font-size: 10pt; margin: 10pt 0 4pt; }}
-  h4 {{ font-size: 9pt; margin: 8pt 0 3pt; }}
+  h2 {{ font-size: 9.5pt; margin: 0 0 3pt; }}
+  h3 {{ font-size: 9pt; margin: 0 0 3pt; }}
+  h4 {{ font-size: 8pt; margin: 6pt 0 2pt; font-weight: 600; }}
   .brand {{
     display: flex;
     justify-content: space-between;
-    gap: 12pt;
-    margin-bottom: 8pt;
-    border-bottom: 1.5pt solid #1a1a1a;
-    padding-bottom: 6pt;
+    gap: 10pt;
+    margin-bottom: 4pt;
+    border-bottom: 1.2pt solid #1a1a1a;
+    padding-bottom: 4pt;
   }}
   .brand-left .ifg {{
-    font-size: 11pt;
+    font-size: 10pt;
     font-weight: 700;
     letter-spacing: 0.04em;
   }}
-  .muted {{ color: #444; font-size: 8pt; }}
+  .muted {{ color: #444; font-size: 7.2pt; }}
   .meta {{
-    margin: 4pt 0 8pt;
-    font-size: 8pt;
-    line-height: 1.35;
+    margin: 2pt 0 5pt;
+    font-size: 7.2pt;
+    line-height: 1.3;
   }}
   .meta strong {{ font-weight: 600; }}
   table.main {{
@@ -331,21 +360,30 @@ def render_sales_report_html(
     table-layout: fixed;
   }}
   table.main thead {{ display: table-header-group; }}
+  table.main tbody.invoice-group {{
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }}
+  table.main tr {{
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }}
   table.main th {{
     background: #1f2933;
     color: #fff;
     font-weight: 600;
-    font-size: 7.5pt;
-    padding: 4pt 3pt;
+    font-size: 6.8pt;
+    padding: 2pt 2pt;
     text-align: left;
     vertical-align: bottom;
-    border: 0.4pt solid #1f2933;
+    border: 0.35pt solid #1f2933;
   }}
   table.main td {{
-    padding: 3pt;
+    padding: 1.5pt 2pt;
     vertical-align: top;
-    border: 0.3pt solid #d0d5dd;
-    font-size: 7.8pt;
+    border: 0.25pt solid #d0d5dd;
+    font-size: 7.2pt;
+    line-height: 1.25;
     word-wrap: break-word;
     overflow-wrap: anywhere;
   }}
@@ -353,36 +391,60 @@ def render_sales_report_html(
   tr.inv-b td {{ background: #f3f5f7; }}
   td.n, th.n {{ text-align: right; font-variant-numeric: tabular-nums; }}
   td.c, th.c {{ text-align: center; }}
-  td.wrap {{ word-break: break-word; }}
+  td.wrap, td.buyer {{ word-break: break-word; }}
   .inv-num {{ font-weight: 700; }}
-  .inv-meta, .buyer-nip, .cont {{ color: #555; font-size: 7.2pt; }}
-  .buyer-name {{ font-weight: 600; }}
-  .empty {{ text-align: center; color: #666; padding: 10pt; }}
+  .inv-meta, .buyer-nip, .cont {{ color: #555; font-size: 6.6pt; }}
+  .buyer-name {{ font-weight: normal; }}
+  .money-emph {{ font-weight: 700; }}
+  td.due {{ white-space: nowrap; font-size: 6.8pt; }}
+  .empty {{ text-align: center; color: #666; padding: 8pt; }}
+  .summary-row {{
+    display: flex;
+    gap: 10pt;
+    margin-top: 8pt;
+    align-items: flex-start;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }}
+  .summary-row .products {{
+    flex: 1.15;
+    min-width: 0;
+  }}
+  .summary-row .finance {{
+    flex: 1;
+    min-width: 0;
+  }}
   table.prod, table.sum {{
     width: 100%;
     border-collapse: collapse;
-    margin-top: 4pt;
+    margin-top: 2pt;
   }}
   table.prod th, table.sum th {{
     background: #1f2933;
     color: #fff;
-    font-size: 8pt;
-    padding: 4pt;
+    font-size: 7pt;
+    padding: 2pt 3pt;
     text-align: left;
   }}
   table.prod td, table.sum td {{
-    border: 0.3pt solid #d0d5dd;
-    padding: 3pt 4pt;
-    font-size: 8pt;
+    border: 0.25pt solid #d0d5dd;
+    padding: 1.5pt 3pt;
+    font-size: 7.2pt;
   }}
+  .fin-panel {{ margin-bottom: 4pt; }}
   .fin-grid {{
     display: flex;
-    gap: 16pt;
+    gap: 8pt;
   }}
   .fin-grid > div {{ flex: 1; }}
-  .note {{ font-size: 7.5pt; color: #555; margin: 3pt 0 0; }}
-  ul.notes {{ margin: 4pt 0 0 14pt; padding: 0; font-size: 7.5pt; color: #444; }}
-  .avoid-break {{ break-inside: avoid; page-break-inside: avoid; }}
+  .ksef-compact {{
+    margin-top: 4pt;
+    font-size: 7.2pt;
+    line-height: 1.35;
+  }}
+  .ksef-compact strong {{ font-weight: 600; }}
+  .note {{ font-size: 6.8pt; color: #555; margin: 2pt 0 0; }}
+  ul.notes {{ margin: 2pt 0 0 12pt; padding: 0; font-size: 7pt; color: #444; }}
 </style>
 </head>
 <body>
@@ -408,20 +470,20 @@ def render_sales_report_html(
 
   <table class="main">
     <colgroup>
-      <col style="width:3%"/>
-      <col style="width:11%"/>
-      <col style="width:14%"/>
-      <col style="width:16%"/>
-      <col style="width:7%"/>
-      <col style="width:7%"/>
-      <col style="width:7%"/>
-      <col style="width:4%"/>
-      <col style="width:6%"/>
-      <col style="width:7%"/>
-      <col style="width:5%"/>
-      <col style="width:6%"/>
-      <col style="width:6%"/>
-      <col style="width:5%"/>
+      <col style="width:2.2%"/>
+      <col style="width:9.5%"/>
+      <col style="width:18.5%"/>
+      <col style="width:16.5%"/>
+      <col style="width:5.5%"/>
+      <col style="width:6.2%"/>
+      <col style="width:6.2%"/>
+      <col style="width:3.8%"/>
+      <col style="width:5.2%"/>
+      <col style="width:6.2%"/>
+      <col style="width:4.2%"/>
+      <col style="width:5.2%"/>
+      <col style="width:5.8%"/>
+      <col style="width:5.5%"/>
     </colgroup>
     <thead>
       <tr>
@@ -441,30 +503,34 @@ def render_sales_report_html(
         <th class="c">Termin</th>
       </tr>
     </thead>
-    <tbody>
-      {"".join(rows_html)}
-    </tbody>
+    {"".join(tbody_parts)}
   </table>
 
-  <div class="avoid-break">
-    <h2>Podsumowanie według towarów</h2>
-    <table class="prod">
-      <thead>
-        <tr>
-          <th>Towar</th>
-          <th class="n">Ilość / JM</th>
-          <th class="n">Netto</th>
-          <th class="n">VAT</th>
-          <th class="n">Brutto</th>
-        </tr>
-      </thead>
-      <tbody>
-        {"".join(product_rows)}
-      </tbody>
-    </table>
+  <div class="summary-row">
+    <div class="products">
+      <h2>Podsumowanie według towarów</h2>
+      <table class="prod">
+        <thead>
+          <tr>
+            <th>Towar</th>
+            <th class="n">Ilość / JM</th>
+            <th class="n">Netto</th>
+            <th class="n">VAT</th>
+            <th class="n">Brutto</th>
+          </tr>
+        </thead>
+        <tbody>
+          {"".join(product_rows)}
+        </tbody>
+      </table>
+    </div>
+    <div class="finance">
+      {"".join(financial_panels)}
+      <div class="ksef-compact">
+        <strong>Statusy KSeF:</strong> {_esc(ksef_bits)}
+      </div>
+    </div>
   </div>
-
-  {"".join(financial_blocks)}
 </body>
 </html>
 """

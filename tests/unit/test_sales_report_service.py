@@ -46,6 +46,131 @@ def test_vat_label_normalizes_fraction_rates():
     assert _vat_label(Decimal("8")) == "8%"
 
 
+def test_due_date_shows_year_when_crosses_issue_year():
+    from app.services.sales_report_pdf import _fmt_due_date
+
+    assert (
+        _fmt_due_date(date(2027, 1, 5), date(2026, 12, 10), multi_year_report=False)
+        == "05.01.2027"
+    )
+    assert (
+        _fmt_due_date(date(2026, 12, 20), date(2026, 12, 10), multi_year_report=False)
+        == "20.12"
+    )
+
+
+def test_continuation_marker_is_ascii_safe():
+    from app.services.sales_report_pdf import render_sales_report_html
+    from app.services.sales_report_service import (
+        ProductTotalRow,
+        SalesReportLine,
+        SalesReportResult,
+    )
+
+    inv = uuid4()
+    lines = [
+        SalesReportLine(
+            invoice_id=inv,
+            is_first_of_invoice=True,
+            invoice_index=1,
+            number_local="FV/1/12/2026",
+            issue_date=date(2026, 12, 9),
+            ksef_status="ready_for_submission",
+            ksef_status_label="Gotowa",
+            buyer_name="Kontrahent",
+            buyer_nip="5260001246",
+            product_name="A",
+            quantity=Decimal("1"),
+            unit="szt.",
+            unit_price_net=Decimal("100"),
+            line_net=Decimal("100"),
+            vat_rate=Decimal("23"),
+            line_vat=Decimal("23"),
+            line_gross=Decimal("123"),
+            payment_method="transfer",
+            payment_method_label="Przelew",
+            paid_amount=Decimal("0"),
+            remaining_amount=Decimal("246"),
+            due_date=date(2026, 12, 23),
+            currency="PLN",
+        ),
+        SalesReportLine(
+            invoice_id=inv,
+            is_first_of_invoice=False,
+            invoice_index=1,
+            number_local="FV/1/12/2026",
+            issue_date=date(2026, 12, 9),
+            ksef_status="ready_for_submission",
+            ksef_status_label="Gotowa",
+            buyer_name="Kontrahent",
+            buyer_nip="5260001246",
+            product_name="B",
+            quantity=Decimal("1"),
+            unit="szt.",
+            unit_price_net=Decimal("100"),
+            line_net=Decimal("100"),
+            vat_rate=Decimal("23"),
+            line_vat=Decimal("23"),
+            line_gross=Decimal("123"),
+            payment_method="transfer",
+            payment_method_label="Przelew",
+            paid_amount=Decimal("0"),
+            remaining_amount=Decimal("0"),
+            due_date=date(2026, 12, 23),
+            currency="PLN",
+        ),
+    ]
+    report = SalesReportResult(
+        filters=SalesReportFilters(
+            issue_date_from=date(2026, 12, 1),
+            issue_date_to=date(2026, 12, 31),
+        ),
+        lines=lines,
+        product_totals=[
+            ProductTotalRow(
+                product_key="a||szt.||PLN",
+                product_name="A",
+                unit="szt.",
+                quantity=Decimal("1"),
+                net=Decimal("100"),
+                vat=Decimal("23"),
+                gross=Decimal("123"),
+                currency="PLN",
+            )
+        ],
+        invoice_count=1,
+        line_count=2,
+        currencies=["PLN"],
+        totals_by_currency={
+            "PLN": {
+                "net": Decimal("200"),
+                "vat": Decimal("46"),
+                "gross": Decimal("246"),
+                "paid": Decimal("0"),
+                "remaining": Decimal("246"),
+                "invoice_count": 1,
+            }
+        },
+        declared_payment_totals={
+            "PLN": {"cash": Decimal("0"), "transfer": Decimal("246"), "other": Decimal("0")}
+        },
+        received_payment_totals={
+            "PLN": {"cash": Decimal("0"), "transfer": Decimal("0"), "unknown": Decimal("0")}
+        },
+        ksef_status_counts={"ready_for_submission": 1},
+        filter_notes=[],
+        product_filter_note=None,
+    )
+    html = render_sales_report_html(report, company={"name": "IFG", "nip": "1"})
+    assert "(kont.)" in html
+    assert "↳" not in html
+    assert "invoice-group" in html
+    assert "summary-row" in html
+    assert "money-emph" in html
+    assert "font-weight: normal" in html
+    assert "Statusy KSeF:" in html
+
+
 def test_sales_report_filters_defaults():
     f = SalesReportFilters(
         issue_date_from=date(2026, 12, 1),
