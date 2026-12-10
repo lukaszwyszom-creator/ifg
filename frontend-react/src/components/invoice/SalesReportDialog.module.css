@@ -1,0 +1,134 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.dialog {
+  width: min(640px, 100%);
+  max-height: min(90vh, 900px);
+  overflow: auto;
+  background: #1a1d24;
+  color: #f3f4f6;
+  border: 1px solid #3a3f4b;
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  padding: 18px 20px 16px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 650;
+  color: #f5d78e;
+}
+
+.closeBtn {
+  background: transparent;
+  border: none;
+  color: #c5c9d3;
+  font-size: 1.1rem;
+  cursor: pointer;
+  padding: 4px 8px;
+}
+
+.hint {
+  margin: 0 0 14px;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: #b8bec9;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 14px;
+}
+
+.field,
+.fieldWide {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: #d0d5dd;
+}
+
+.fieldWide {
+  grid-column: 1 / -1;
+}
+
+.field input,
+.field select,
+.fieldWide select,
+.fieldWide input {
+  background: #0f1218;
+  border: 1px solid #3a3f4b;
+  border-radius: 6px;
+  color: #f3f4f6;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+}
+
+.error {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(180, 40, 40, 0.25);
+  border: 1px solid #a33;
+  color: #ffd0d0;
+  font-size: 0.85rem;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.cancelBtn,
+.generateBtn {
+  border-radius: 6px;
+  padding: 9px 16px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.cancelBtn {
+  background: transparent;
+  border: 1px solid #555b68;
+  color: #d0d5dd;
+}
+
+.generateBtn {
+  background: #c9a227;
+  border: 1px solid #c9a227;
+  color: #1a1200;
+  font-weight: 650;
+}
+
+.generateBtn:disabled,
+.cancelBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 560px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}

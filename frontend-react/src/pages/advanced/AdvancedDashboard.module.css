@@ -312,3 +312,20 @@
     --settlements-grid-columns: minmax(220px, 1fr) minmax(82px, 90px) 92px 92px 70px 100px 100px 100px;
   }
 }
+
+.salesReportBar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 12px 0;
+}
+
+.salesReportBtn {
+  background: transparent !important;
+  color: #f5d78e !important;
+  border: 1px solid #c9a227 !important;
+  font-size: 0.875rem !important;
+}
+
+.salesReportBtn:hover:not(:disabled) {
+  background: rgba(201, 162, 39, 0.12) !important;
+}

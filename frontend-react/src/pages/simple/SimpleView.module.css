@@ -103,6 +103,25 @@
   color: var(--color-text-3);
 }
 
+.headerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.reportBtn {
+  background: transparent !important;
+  color: #f5d78e !important;
+  border: 1px solid #c9a227 !important;
+  font-size: 0.875rem !important;
+}
+
+.reportBtn:hover:not(:disabled) {
+  background: rgba(201, 162, 39, 0.12) !important;
+}
+
 .newInvoiceBtn {
   background: #ff3300 !important;
   color: #fff !important;

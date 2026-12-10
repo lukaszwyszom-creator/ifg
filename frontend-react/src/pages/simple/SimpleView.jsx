@@ -6,6 +6,7 @@ import { buildInvoicePoolKey, buildInvoicePoolQuery } from '../../components/das
 import { formatAmountByCurrency } from '../../utils/amountFormatting';
 import InvoiceForm from '../../components/invoice/InvoiceForm';
 import InvoiceList from '../../components/invoice/InvoiceList';
+import SalesReportDialog from '../../components/invoice/SalesReportDialog';
 import styles from './SimpleView.module.css';
 
 const GROSS_FIELDS = ['total_gross', 'gross_total', 'amount_gross'];
@@ -81,6 +82,7 @@ export default function SimpleView() {
   const [pdfLoading, setPdfLoading] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
   const [editLoadError, setEditLoadError] = useState('');
+  const [salesReportOpen, setSalesReportOpen] = useState(false);
   const openInvoiceRequestRef = useRef(0);
   const loadInvoicePool = useAppStore((s) => s.loadInvoicePool);
   const refreshAllInvoicePools = useAppStore((s) => s.refreshAllInvoicePools);
@@ -360,14 +362,31 @@ export default function SimpleView() {
             )}
           </div>
 
-          <button
-            className={`btn btn-primary ${styles.newInvoiceBtn}`}
-            onClick={() => { setShowForm((v) => !v); setSaved(null); }}
-          >
-            {showForm ? '✕ Anuluj' : '+ Nowa faktura'}
-          </button>
+          <div className={styles.headerActions}>
+            {!showForm && (
+              <button
+                type="button"
+                className={`btn ${styles.reportBtn}`}
+                onClick={() => setSalesReportOpen(true)}
+              >
+                Zestawienie PDF
+              </button>
+            )}
+            <button
+              className={`btn btn-primary ${styles.newInvoiceBtn}`}
+              onClick={() => { setShowForm((v) => !v); setSaved(null); }}
+            >
+              {showForm ? '✕ Anuluj' : '+ Nowa faktura'}
+            </button>
+          </div>
         </div>
       </div>
+
+      <SalesReportDialog
+        open={salesReportOpen}
+        onClose={() => setSalesReportOpen(false)}
+        defaultMonthKey={selectedMonth}
+      />
 
       {/* Komunikat o sukcesie */}
       {saved && !showForm && (
