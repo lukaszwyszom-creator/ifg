@@ -403,7 +403,7 @@ export default function SimpleView() {
         open={batchWizardOpen}
         onClose={() => setBatchWizardOpen(false)}
         onCommitted={() => {
-          setBatchWizardOpen(false);
+          // Nie zamykaj wizarda — użytkownik musi zobaczyć podsumowanie i PDF serii.
           refreshAllInvoicePools({ force: true }).catch(() => null);
         }}
       />

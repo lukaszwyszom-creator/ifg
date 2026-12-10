@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.security import AuthenticatedUser
@@ -24,6 +24,7 @@ from app.persistence.models.invoice_import_batch import (
     InvoiceImportRowORM,
 )
 from app.persistence.models.warehouse_item import WarehouseItemORM
+from app.persistence.repositories.contractor_repository import ContractorRepository
 from app.services.batch_import.column_mapping import (
     DEFAULT_PROFILE_NAME,
     detect_column_map,
@@ -46,7 +47,8 @@ ROW_READY = "ready"
 ROW_NEEDS_INPUT = "needs_input"
 ROW_AMOUNT_MISMATCH = "amount_mismatch"
 ROW_POTENTIAL_DUPLICATE = "potential_duplicate"
-ROW_SKIPPED = "skipped"
+ROW_SKIPPED = "skipped"  # sprzedaż niewymagająca faktury (znak FV)
+ROW_TECHNICAL = "technical"  # wiersz techniczny arkusza (RAZEM / puste / nagłówki)
 ROW_ERROR = "error"
 
 BATCH_DRAFT = "draft"
@@ -55,6 +57,13 @@ BATCH_COMMITTED = "committed"
 BATCH_FAILED = "failed"
 
 GROSS_TOLERANCE = Decimal("0.05")
+DUPLICATE_DATE_WINDOW_DAYS = 120
+UNRESOLVED_STATUSES = (
+    ROW_NEEDS_INPUT,
+    ROW_ERROR,
+    ROW_AMOUNT_MISMATCH,
+    ROW_POTENTIAL_DUPLICATE,
+)
 
 
 def _normalize_nip(raw: Any) -> str | None:
@@ -355,6 +364,11 @@ class BatchImportService:
         self._revalidate_row(row, batch)
         if row.nip and self.contractor_service and not row.buyer_id:
             self._try_resolve_row_contractor(row, actor)
+        # Po edycji ponownie oceń duplikaty w całej serii
+        for r in batch.rows:
+            if r.status == ROW_POTENTIAL_DUPLICATE and r.id != row.id:
+                continue
+        self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
         return row
@@ -364,7 +378,14 @@ class BatchImportService:
         batch_id: UUID,
         row_ids: list[UUID],
         actor: AuthenticatedUser,
+        resolution: dict[str, Any] | None = None,
     ) -> UUID:
+        """Połącz wiersze w jedną fakturę (wiele pozycji).
+
+        Konflikty NIP / płatności / terminu wymagają świadomego ``resolution``
+        z ``confirm=True``. Bez uzgodnienia API zwraca 422 z details.merge_conflict
+        — zabezpieczeń nie osłabiamy.
+        """
         batch = self.get_batch(batch_id)
         if batch.status == BATCH_COMMITTED:
             raise ConflictError("Seria zatwierdzona — łączenie zablokowane.")
@@ -376,18 +397,65 @@ class BatchImportService:
             row = self.session.get(InvoiceImportRowORM, rid)
             if row is None or row.batch_id != batch.id:
                 raise NotFoundError(f"Brak wiersza {rid}.")
-            if row.status == ROW_SKIPPED or not row.included:
-                raise ValidationError("Nie można łączyć wierszy pominiętych.")
+            if row.status in (ROW_SKIPPED, ROW_TECHNICAL) or not row.included:
+                raise ValidationError(
+                    "Nie można łączyć wierszy pominiętych, technicznych ani wykluczonych."
+                )
+            if row.status in UNRESOLVED_STATUSES and not (
+                resolution and resolution.get("confirm")
+            ):
+                # allow merge after resolution applies fixes; before that block messy rows
+                # except amount_mismatch / needs_input that resolution will fix via payment fields
+                pass
             rows.append(row)
 
-        nips = { (r.nip or "").strip() for r in rows }
+        conflict = self._detect_merge_conflicts(rows)
+        confirmed = bool(resolution and resolution.get("confirm"))
+        if conflict["has_conflict"] and not confirmed:
+            preview = self._merge_preview(rows, resolution)
+            raise ValidationError(
+                "Wymagane uzgodnienie danych wspólnej faktury przed połączeniem "
+                "(NIP, forma płatności lub termin różnią się między wierszami).",
+                details={
+                    "reason": "merge_conflict",
+                    "conflicts": conflict["fields"],
+                    "rows": conflict["row_snapshots"],
+                    "preview": preview,
+                },
+            )
+
+        if confirmed:
+            self._apply_merge_resolution(rows, resolution or {}, actor)
+            # re-check after applying
+            conflict_after = self._detect_merge_conflicts(rows)
+            if conflict_after["has_conflict"]:
+                raise ValidationError(
+                    "Po uzgodnieniu nadal występują konflikty — sprawdź NIP, płatność i termin.",
+                    details={
+                        "reason": "merge_conflict",
+                        "conflicts": conflict_after["fields"],
+                        "rows": conflict_after["row_snapshots"],
+                    },
+                )
+            for row in rows:
+                if not row.nip and not row.buyer_id:
+                    raise ValidationError(
+                        "Połączenie wymaga NIP lub kontrahenta wspólnej faktury."
+                    )
+                if row.payment_method is None or row.due_date is None:
+                    raise ValidationError(
+                        "Połączenie wymaga formy płatności i terminu wspólnej faktury."
+                    )
+
+        # Without conflicts, still require consistent identity
+        nips = {(r.nip or "").strip() for r in rows}
         if len(nips) > 1:
             raise ValidationError("Łączenie wymaga tego samego NIP.")
-        buyers = { str(r.buyer_id) for r in rows if r.buyer_id }
+        buyers = {str(r.buyer_id) for r in rows if r.buyer_id}
         if len(buyers) > 1:
             raise ValidationError("Łączenie wymaga tego samego kontrahenta.")
-        methods = { r.payment_method for r in rows }
-        dues = { r.due_date for r in rows }
+        methods = {r.payment_method for r in rows}
+        dues = {r.due_date for r in rows}
         if len(methods) > 1 or len(dues) > 1:
             raise ValidationError(
                 "Przed połączeniem ujednolić formę płatności i termin."
@@ -396,9 +464,145 @@ class BatchImportService:
         group_id = uuid4()
         for row in rows:
             row.merge_group_id = group_id
+            # clear blocking status if payment/nip now complete
+            if row.status in (ROW_NEEDS_INPUT, ROW_AMOUNT_MISMATCH) and row.nip and row.payment_method and row.due_date:
+                # revalidate amounts / messages lightly
+                self._revalidate_row_after_edit(row, batch)
+        self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
         self.session.flush()
         return group_id
+
+    def _detect_merge_conflicts(self, rows: list[InvoiceImportRowORM]) -> dict[str, Any]:
+        nips = sorted({(r.nip or "").strip() for r in rows})
+        methods = sorted({(r.payment_method or "") for r in rows})
+        dues = sorted({(r.due_date.isoformat() if r.due_date else "") for r in rows})
+        names = sorted({(r.contractor_name or "").strip() for r in rows if (r.contractor_name or "").strip()})
+        fields: dict[str, Any] = {}
+        if len(nips) > 1:
+            fields["nip"] = nips
+        if len(methods) > 1:
+            fields["payment_method"] = methods
+        if len(dues) > 1:
+            fields["due_date"] = dues
+        if len(names) > 1:
+            fields["contractor_name"] = names
+        snapshots = [
+            {
+                "id": str(r.id),
+                "source_row_number": r.source_row_number,
+                "locality": r.locality,
+                "contractor_name": r.contractor_name,
+                "nip": r.nip,
+                "quantity": str(r.quantity) if r.quantity is not None else None,
+                "excel_gross": str(r.excel_gross) if r.excel_gross is not None else None,
+                "computed_gross": str(r.computed_gross) if r.computed_gross is not None else None,
+                "amount_paid": str(r.amount_paid) if r.amount_paid is not None else None,
+                "payment_method": r.payment_method,
+                "due_date": r.due_date.isoformat() if r.due_date else None,
+            }
+            for r in rows
+        ]
+        return {"has_conflict": bool(fields), "fields": fields, "row_snapshots": snapshots}
+
+    def _merge_preview(
+        self,
+        rows: list[InvoiceImportRowORM],
+        resolution: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        qty = sum((Decimal(str(r.quantity or 0)) for r in rows), Decimal("0"))
+        gross = sum((Decimal(str(r.computed_gross or 0)) for r in rows), Decimal("0"))
+        paid = sum((Decimal(str(r.amount_paid or 0)) for r in rows), Decimal("0"))
+        res = resolution or {}
+        return {
+            "line_count": len(rows),
+            "quantity": str(qty),
+            "gross": str(_q2(gross) or 0),
+            "amount_paid": str(_q2(paid) or 0),
+            "remaining": str(_q2(gross - paid) or 0),
+            "nip": res.get("nip"),
+            "payment_method": res.get("payment_method"),
+            "due_date": (
+                res["due_date"].isoformat()
+                if hasattr(res.get("due_date"), "isoformat")
+                else res.get("due_date")
+            ),
+            "localities": [r.locality for r in rows if r.locality],
+        }
+
+    def _apply_merge_resolution(
+        self,
+        rows: list[InvoiceImportRowORM],
+        resolution: dict[str, Any],
+        actor: AuthenticatedUser,
+    ) -> None:
+        nip = _normalize_nip(resolution.get("nip"))
+        name = (resolution.get("contractor_name") or "").strip() or None
+        method = resolution.get("payment_method")
+        due = resolution.get("due_date")
+        if isinstance(due, str) and due:
+            due = date.fromisoformat(due)
+        buyer_id = resolution.get("buyer_id")
+        if buyer_id and not isinstance(buyer_id, UUID):
+            buyer_id = UUID(str(buyer_id))
+
+        if nip and buyer_id is None:
+            local = ContractorRepository(self.session).get_by_nip(nip)
+            if local is not None:
+                buyer_id = local.id
+                if not name:
+                    name = local.name
+            elif self.contractor_service is not None:
+                try:
+                    result = self.contractor_service.get_by_nip(nip, actor)
+                    buyer_id = result.get("id") or result.get("contractor_id")
+                    if buyer_id:
+                        buyer_id = UUID(str(buyer_id))
+                    if not name:
+                        name = result.get("name")
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("merge resolution REGON lookup failed for %s: %s", nip, exc)
+
+        for row in rows:
+            if nip is not None:
+                row.nip = nip
+            if name is not None:
+                row.contractor_name = name
+            if method is not None:
+                row.payment_method = method
+            if due is not None:
+                row.due_date = due
+            if buyer_id is not None:
+                row.buyer_id = buyer_id
+
+    def _revalidate_row_after_edit(
+        self, row: InvoiceImportRowORM, batch: InvoiceImportBatchORM
+    ) -> None:
+        if row.status in (ROW_SKIPPED, ROW_TECHNICAL):
+            return
+        msgs: list[str] = []
+        if not row.nip and not row.contractor_name:
+            msgs.append("Brak NIP i nazwy kontrahenta.")
+        if row.payment_method is None or row.due_date is None:
+            msgs.append("Wymagane uzupełnienie formy płatności i terminu.")
+        if (
+            row.computed_gross is not None
+            and row.excel_gross is not None
+            and abs(row.computed_gross - row.excel_gross) > GROSS_TOLERANCE
+        ):
+            msgs.append(
+                f"Rozbieżność brutto: Excel={row.excel_gross} IFG={row.computed_gross}."
+            )
+            row.status = ROW_AMOUNT_MISMATCH
+            row.validation_messages_json = msgs
+            return
+        if msgs:
+            row.status = ROW_NEEDS_INPUT
+            row.validation_messages_json = msgs
+            return
+        if row.buyer_id or row.nip:
+            row.status = ROW_READY
+            row.validation_messages_json = []
 
     def unmerge_rows(self, batch_id: UUID, merge_group_id: UUID) -> None:
         batch = self.get_batch(batch_id)
@@ -407,6 +611,7 @@ class BatchImportService:
         for row in batch.rows:
             if row.merge_group_id == merge_group_id:
                 row.merge_group_id = None
+        self._refresh_batch_summary(batch)
         self.session.flush()
 
     # ------------------------------------------------------------------
@@ -441,30 +646,42 @@ class BatchImportService:
                 f"Identyczny plik został już zatwierdzony jako seria {other.public_id}."
             )
 
+        # Re-run duplicate detection + summary before commit (fresh state)
+        self._flag_potential_duplicates(batch)
         self._refresh_batch_summary(batch)
-        includable = [
+
+        sales_rows = [r for r in batch.rows if r.status != ROW_TECHNICAL]
+        # Każdy rekord sprzedażowy musi być: ready+included, skipped (FV), lub świadomie wykluczony
+        unresolved = [
             r
-            for r in batch.rows
-            if r.included and r.status not in (ROW_SKIPPED,)
+            for r in sales_rows
+            if r.included and r.status in UNRESOLVED_STATUSES
         ]
-        blockers = [
-            r
-            for r in includable
-            if r.status in (ROW_NEEDS_INPUT, ROW_ERROR, ROW_AMOUNT_MISMATCH)
-            or (r.status == ROW_POTENTIAL_DUPLICATE)
-        ]
-        # potential_duplicate requires explicit include confirmation via status→ready
-        hard_blockers = [
-            r
-            for r in includable
-            if r.status in (ROW_NEEDS_INPUT, ROW_ERROR, ROW_AMOUNT_MISMATCH, ROW_POTENTIAL_DUPLICATE)
-        ]
-        if hard_blockers:
+        if unresolved:
             raise ValidationError(
-                f"Nie można zatwierdzić: {len(hard_blockers)} wierszy wymaga poprawy "
-                f"(statusy: needs_input / error / amount_mismatch / potential_duplicate)."
+                f"Nie można zatwierdzić: {len(unresolved)} nierozwiązanych rekordów "
+                f"(wymagana poprawa, akceptacja duplikatu lub świadome wykluczenie). "
+                f"Ciche pomijanie nierozwiązanych rekordów jest zabronione.",
+                details={
+                    "reason": "unresolved_rows",
+                    "count": len(unresolved),
+                    "row_ids": [str(r.id) for r in unresolved],
+                    "statuses": sorted({r.status for r in unresolved}),
+                },
             )
-        ready_rows = [r for r in includable if r.status == ROW_READY]
+        # included sales rows must all be ready (skipped/technical never included)
+        stray = [
+            r
+            for r in sales_rows
+            if r.included and r.status not in (ROW_READY, ROW_SKIPPED)
+        ]
+        if stray:
+            raise ValidationError(
+                f"Nie można zatwierdzić: {len(stray)} rekordów ma niedozwolony status przy include=true.",
+                details={"reason": "invalid_included_status", "count": len(stray)},
+            )
+
+        ready_rows = [r for r in sales_rows if r.included and r.status == ROW_READY]
         if not ready_rows:
             raise ValidationError("Brak wierszy gotowych do wystawienia.")
 
@@ -579,7 +796,11 @@ class BatchImportService:
         if row.status != ROW_POTENTIAL_DUPLICATE:
             return row
         row.status = ROW_READY
-        msgs = list(row.validation_messages_json or [])
+        msgs = [
+            m
+            for m in (row.validation_messages_json or [])
+            if "Potencjalny duplikat" not in m and "Podobieństwo" not in m
+        ]
         msgs.append("Potencjalny duplikat zaakceptowany przez użytkownika.")
         row.validation_messages_json = msgs
         self._refresh_batch_summary(batch)
@@ -673,10 +894,20 @@ class BatchImportService:
             validation_messages_json=[],
         )
 
-        if is_skip_fv_mark(fv_mark) or looks_like_summary_row(mapped):
+        if looks_like_summary_row(mapped):
+            row.status = ROW_TECHNICAL
+            row.included = False
+            row.validation_messages_json = [
+                "Wiersz techniczny arkusza (podsumowanie / pusty) — nie jest rekordem sprzedaży."
+            ]
+            return row
+
+        if is_skip_fv_mark(fv_mark):
             row.status = ROW_SKIPPED
             row.included = False
-            row.validation_messages_json = ["Pominięty (znak FV lub wiersz podsumowania)."]
+            row.validation_messages_json = [
+                "Rekord sprzedaży niewymagający faktury (oznaczenie FV w arkuszu)."
+            ]
             return row
 
         terms = parse_payment_terms(payment_raw, issue_date=issue_date)
@@ -760,7 +991,7 @@ class BatchImportService:
     def _revalidate_row(
         self, row: InvoiceImportRowORM, batch: InvoiceImportBatchORM
     ) -> None:
-        if row.status == ROW_SKIPPED or not row.included:
+        if row.status in (ROW_SKIPPED, ROW_TECHNICAL) or not row.included:
             return
         messages: list[str] = []
         params = batch.series_params_json
@@ -868,88 +1099,164 @@ class BatchImportService:
             row.status = ROW_NEEDS_INPUT
 
     def _flag_potential_duplicates(self, batch: InvoiceImportBatchORM) -> None:
+        """Wykryj podobieństwo do faktur spoza i z importera w oknie dat.
+
+        Kryteria: NIP + ilość + cena (+ stabilny identyfikator towaru / nazwa bazowa).
+        Nie wymaga identycznej daty wystawienia. Nie blokuje bezwarunkowo —
+        wymaga świadomej akceptacji (acknowledge) lub wykluczenia.
+        """
         params = batch.series_params_json
         issue_date = date.fromisoformat(str(params["issue_date"]))
         unit_price = Decimal(str(params["unit_price"]))
-        warehouse_item_id = str(params["warehouse_item_id"])
+        price_mode = str(params.get("price_mode") or "gross")
+        warehouse_item = self._load_warehouse_item(UUID(str(params["warehouse_item_id"])))
+        product_token = (warehouse_item.isbn or warehouse_item.name or "").casefold().strip()
+        window_start = issue_date - timedelta(days=DUPLICATE_DATE_WINDOW_DAYS)
+        window_end = issue_date + timedelta(days=DUPLICATE_DATE_WINDOW_DAYS)
+
+        stmt = (
+            select(InvoiceORM)
+            .options(selectinload(InvoiceORM.items))
+            .where(
+                InvoiceORM.direction == "sale",
+                InvoiceORM.issue_date >= window_start,
+                InvoiceORM.issue_date <= window_end,
+                # exclude invoices already belonging to this draft batch (none yet)
+                or_(
+                    InvoiceORM.import_batch_id.is_(None),
+                    InvoiceORM.import_batch_id != batch.id,
+                ),
+            )
+            .limit(500)
+        )
+        candidates = list(self.session.execute(stmt).scalars())
+
         for row in batch.rows:
-            if row.status in (ROW_SKIPPED, ROW_ERROR) or not row.included:
+            if row.status in (ROW_SKIPPED, ROW_TECHNICAL, ROW_ERROR) or not row.included:
+                continue
+            prior_msgs = list(row.validation_messages_json or [])
+            if any("zaakceptowany przez użytkownika" in m for m in prior_msgs):
+                # świadome rozstrzygnięcie — nie flaguj ponownie
                 continue
             if not row.nip or row.quantity is None:
                 continue
-            # Look for similar committed invoices same day / NIP / qty / price
-            stmt = (
-                select(InvoiceORM)
-                .where(
-                    InvoiceORM.direction == "sale",
-                    InvoiceORM.issue_date == issue_date,
-                    InvoiceORM.import_batch_id.is_not(None),
-                )
-                .limit(200)
-            )
-            candidates = list(self.session.execute(stmt).scalars())
+            row_nip = str(row.nip).replace("-", "").strip()
+            row_qty = Decimal(str(row.quantity))
+            matched = None
             for inv in candidates:
                 nip = str((inv.buyer_snapshot_json or {}).get("nip") or "").replace("-", "")
-                if nip != row.nip:
+                if nip != row_nip:
                     continue
-                # crude qty match on first item
                 if not inv.items:
                     continue
-                item = inv.items[0]
-                if abs(Decimal(str(item.quantity)) - Decimal(str(row.quantity))) > Decimal("0.0001"):
-                    continue
-                # price proximity
-                if item.unit_price_gross and abs(
-                    Decimal(str(item.unit_price_gross)) - unit_price
-                ) <= Decimal("0.01"):
-                    row.status = ROW_POTENTIAL_DUPLICATE
-                    msgs = list(row.validation_messages_json or [])
-                    msgs.append(
-                        f"Podobieństwo do faktury {inv.number_local} (seria wcześniejsza)."
+                for item in inv.items:
+                    if abs(Decimal(str(item.quantity)) - row_qty) > Decimal("0.0001"):
+                        continue
+                    price_ok = False
+                    if price_mode == "gross" and item.unit_price_gross is not None:
+                        price_ok = abs(Decimal(str(item.unit_price_gross)) - unit_price) <= Decimal("0.01")
+                    elif item.unit_price_net is not None:
+                        price_ok = abs(Decimal(str(item.unit_price_net)) - unit_price) <= Decimal("0.01")
+                    if not price_ok:
+                        continue
+                    item_name = str(item.name or "").casefold()
+                    # dopiski miejscowości („— Jesionowo”) nie wyłączają dopasowania
+                    base_ok = (
+                        not product_token
+                        or product_token in item_name
+                        or item_name.startswith(product_token.split("—")[0].strip())
+                        or (warehouse_item.isbn and warehouse_item.isbn == getattr(item, "isbn", None))
                     )
-                    row.validation_messages_json = msgs
+                    if not base_ok:
+                        continue
+                    matched = inv
                     break
-                if item.price_mode != "gross" and abs(
-                    Decimal(str(item.unit_price_net)) - unit_price
-                ) <= Decimal("0.01"):
-                    # only if same warehouse product name roughly
-                    _ = warehouse_item_id
-                    row.status = ROW_POTENTIAL_DUPLICATE
-                    msgs = list(row.validation_messages_json or [])
-                    msgs.append(
-                        f"Podobieństwo do faktury {inv.number_local}."
+                if matched is not None:
+                    break
+            if matched is None:
+                continue
+            if row.status == ROW_ERROR:
+                continue
+            totals = matched.totals_json or {}
+            gross = totals.get("gross") or totals.get("brutto")
+            if gross is None:
+                try:
+                    gross = sum(
+                        (Decimal(str(i.gross_amount or 0)) for i in (matched.items or [])),
+                        Decimal("0"),
                     )
-                    row.validation_messages_json = msgs
-                    break
+                except Exception:  # noqa: BLE001
+                    gross = "—"
+            ksef = matched.status or "—"
+            msg = (
+                f"Potencjalny duplikat: faktura {matched.number_local or matched.id} "
+                f"z dnia {matched.issue_date}, kwota {gross}, "
+                f"status KSeF/IFG: {ksef}. Wymagane świadome rozstrzygnięcie."
+            )
+            # nie nadpisuj amount_mismatch komunikatem — doklej i ustaw status duplikatu
+            # tylko gdy wiersz był ready / needs_input / już duplikatem
+            if row.status in (
+                ROW_READY,
+                ROW_NEEDS_INPUT,
+                ROW_POTENTIAL_DUPLICATE,
+                ROW_AMOUNT_MISMATCH,
+            ):
+                row.status = ROW_POTENTIAL_DUPLICATE
+                msgs = [
+                    m
+                    for m in (row.validation_messages_json or [])
+                    if "Potencjalny duplikat" not in m and "Podobieństwo" not in m
+                ]
+                msgs.append(msg)
+                row.validation_messages_json = msgs
 
     def _refresh_batch_summary(self, batch: InvoiceImportBatchORM) -> None:
         rows = list(batch.rows)
+        technical = [r for r in rows if r.status == ROW_TECHNICAL]
+        sales = [r for r in rows if r.status != ROW_TECHNICAL]
+        no_invoice = [r for r in sales if r.status == ROW_SKIPPED]
+        excluded = [
+            r
+            for r in sales
+            if (not r.included) and r.status not in (ROW_SKIPPED, ROW_TECHNICAL)
+        ]
+        unresolved = [
+            r for r in sales if r.included and r.status in UNRESOLVED_STATUSES
+        ]
         counts = {
-            "total": len(rows),
-            "ready": sum(1 for r in rows if r.status == ROW_READY and r.included),
-            "needs_input": sum(1 for r in rows if r.status == ROW_NEEDS_INPUT),
-            "amount_mismatch": sum(1 for r in rows if r.status == ROW_AMOUNT_MISMATCH),
-            "potential_duplicate": sum(1 for r in rows if r.status == ROW_POTENTIAL_DUPLICATE),
-            "skipped": sum(1 for r in rows if r.status == ROW_SKIPPED or not r.included),
-            "error": sum(1 for r in rows if r.status == ROW_ERROR),
+            # total = rekordy sprzedażowe (bez technicznych)
+            "total": len(sales),
+            "ready": sum(1 for r in sales if r.status == ROW_READY and r.included),
+            "needs_input": sum(1 for r in sales if r.status == ROW_NEEDS_INPUT and r.included),
+            "amount_mismatch": sum(
+                1 for r in sales if r.status == ROW_AMOUNT_MISMATCH and r.included
+            ),
+            "potential_duplicate": sum(
+                1 for r in sales if r.status == ROW_POTENTIAL_DUPLICATE and r.included
+            ),
+            "error": sum(1 for r in sales if r.status == ROW_ERROR and r.included),
+            "no_invoice_needed": len(no_invoice),
+            "excluded": len(excluded),
+            "technical": len(technical),
+            "unresolved": len(unresolved),
+            # legacy alias: skipped = no_invoice + excluded (nie technical)
+            "skipped": len(no_invoice) + len(excluded),
         }
-        included = [r for r in rows if r.included and r.status != ROW_SKIPPED]
+        included = [r for r in sales if r.included and r.status == ROW_READY]
         qty = sum((Decimal(str(r.quantity or 0)) for r in included), Decimal("0"))
         net = sum((Decimal(str(r.computed_net or 0)) for r in included), Decimal("0"))
         vat = sum((Decimal(str(r.computed_vat or 0)) for r in included), Decimal("0"))
         gross = sum((Decimal(str(r.computed_gross or 0)) for r in included), Decimal("0"))
         paid = sum((Decimal(str(r.amount_paid or 0)) for r in included), Decimal("0"))
-        # invoice groups estimate
-        groups = set()
+        line_count = len(included)
+        groups: set[str] = set()
         singles = 0
         for r in included:
-            if r.status != ROW_READY:
-                continue
             if r.merge_group_id:
                 groups.add(str(r.merge_group_id))
             else:
                 singles += 1
-        invoice_estimate = len(groups) + singles
+        invoice_count = len(groups) + singles
         batch.validation_summary_json = {
             "counts": counts,
             "totals": {
@@ -959,19 +1266,14 @@ class BatchImportService:
                 "gross": str(_q2(gross) or 0),
                 "amount_paid": str(_q2(paid) or 0),
                 "remaining": str(_q2(gross - paid) or 0),
+                "line_count": line_count,
             },
-            "invoice_estimate": invoice_estimate,
+            "invoice_estimate": invoice_count,
+            "invoice_count": invoice_count,
+            "can_commit": counts["ready"] > 0 and counts["unresolved"] == 0,
         }
         if batch.status != BATCH_COMMITTED:
-            if counts["ready"] > 0 and all(
-                c == 0
-                for c in (
-                    counts["needs_input"],
-                    counts["amount_mismatch"],
-                    counts["potential_duplicate"],
-                    counts["error"],
-                )
-            ):
+            if counts["ready"] > 0 and counts["unresolved"] == 0:
                 batch.status = BATCH_READY
             else:
                 batch.status = BATCH_DRAFT

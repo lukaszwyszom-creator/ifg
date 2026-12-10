@@ -8,9 +8,10 @@ class AppError(Exception):
     status_code = 400
     code = "application_error"
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, *, details: dict | None = None):
         super().__init__(message)
         self.message = message
+        self.details = details
 
 
 class NotFoundError(AppError):
@@ -41,9 +42,12 @@ class ExternalServiceError(AppError):
 def register_exception_handlers(app: FastAPI) -> None:
     def build_handler() -> Callable[[Request, AppError], JSONResponse]:
         async def handler(_: Request, exc: AppError) -> JSONResponse:
+            payload: dict = {"error": {"code": exc.code, "message": exc.message}}
+            if getattr(exc, "details", None):
+                payload["error"]["details"] = exc.details
             return JSONResponse(
                 status_code=exc.status_code,
-                content={"error": {"code": exc.code, "message": exc.message}},
+                content=payload,
             )
 
         return handler

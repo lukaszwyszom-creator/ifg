@@ -38,8 +38,20 @@ class RowPatchRequest(BaseModel):
     included: bool | None = None
 
 
+class MergeResolution(BaseModel):
+    """Świadome uzgodnienie konfliktów przed połączeniem wierszy."""
+
+    confirm: bool = False
+    nip: str | None = None
+    contractor_name: str | None = None
+    buyer_id: UUID | None = None
+    payment_method: str | None = Field(default=None, pattern="^(cash|transfer)$")
+    due_date: date | None = None
+
+
 class MergeRowsRequest(BaseModel):
     row_ids: list[UUID] = Field(min_length=2)
+    resolution: MergeResolution | None = None
 
 
 class ImportRowResponse(BaseModel):

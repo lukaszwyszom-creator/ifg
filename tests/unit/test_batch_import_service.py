@@ -32,11 +32,14 @@ from app.persistence.repositories.contractor_override_repository import (
 from app.persistence.repositories.contractor_repository import ContractorRepository
 from app.persistence.repositories.invoice_repository import InvoiceRepository
 from app.services.audit_service import AuditService
+from app.core.exceptions import ValidationError
 from app.services.batch_import.batch_import_service import (
     BATCH_COMMITTED,
     ROW_NEEDS_INPUT,
+    ROW_POTENTIAL_DUPLICATE,
     ROW_READY,
     ROW_SKIPPED,
+    ROW_TECHNICAL,
     BatchImportService,
 )
 from app.services.invoice_service import InvoiceService
@@ -162,9 +165,14 @@ def test_create_batch_from_xlsx_classifies_rows(db, actor):
     )
     assert batch.detected_format == "xlsx"
     statuses = {r.source_row_number: r.status for r in batch.rows}
-    # row with – in FV skipped; RAZEM skipped; wg umowy needs input
+    # row with – in FV → skipped (no invoice); RAZEM → technical; wg umowy → needs input
     assert ROW_SKIPPED in statuses.values()
+    assert ROW_TECHNICAL in statuses.values()
     assert ROW_NEEDS_INPUT in statuses.values()
+    summary = batch.validation_summary_json["counts"]
+    # technical rows must NOT inflate sales total
+    assert summary["technical"] >= 1
+    assert summary["total"] == len(batch.rows) - summary["technical"]
     ready = [r for r in batch.rows if r.status == ROW_READY]
     assert len(ready) >= 2
     # 20 * 120 = 2400
@@ -338,3 +346,165 @@ def test_gross_math_examples():
         )
         _n, _v, g = InvoiceTotalsCalculator.calculate_totals(items)
         assert str(g) == expected
+
+
+def test_merge_conflict_requires_resolution(db, actor):
+    item = _seed_catalog_and_buyers(db)
+    # Extra buyer for Frączki NIP
+    db.add(
+        ContractorORM(
+            nip="7393417426",
+            name="Parafia Fraczki",
+            source="manual",
+            street="ul. Test",
+            building_no="1",
+            postal_code="00-001",
+            city="Olsztyn",
+        )
+    )
+    db.flush()
+    svc = _service(db)
+    payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
+    batch = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_parish_series.xlsx",
+        actor=actor,
+        series_params={
+            "warehouse_item_id": str(item.id),
+            "unit_price": "120",
+            "price_mode": "gross",
+            "vat_rate": "5",
+            "issue_date": "2026-12-10",
+            "sale_date": "2026-12-10",
+        },
+    )
+    # Simulate Jesionowo (no NIP) + Frączki (NIP) style conflict on two ready-ish rows
+    rows = [r for r in batch.rows if r.status == ROW_READY and r.included][:2]
+    assert len(rows) == 2
+    rows[0].nip = None
+    rows[0].buyer_id = None
+    rows[0].payment_method = "transfer"
+    rows[0].due_date = date(2026, 12, 24)
+    rows[0].locality = "Jesionowo"
+    rows[1].nip = "7393417426"
+    rows[1].payment_method = "cash"
+    rows[1].due_date = date(2026, 12, 10)
+    rows[1].locality = "Frączki"
+    db.flush()
+
+    with pytest.raises(ValidationError) as ei:
+        svc.merge_rows(batch.id, [rows[0].id, rows[1].id], actor)
+    assert ei.value.details is not None
+    assert ei.value.details.get("reason") == "merge_conflict"
+    assert "nip" in ei.value.details.get("conflicts", {})
+
+    group = svc.merge_rows(
+        batch.id,
+        [rows[0].id, rows[1].id],
+        actor,
+        resolution={
+            "confirm": True,
+            "nip": "7393417426",
+            "contractor_name": "Parafia Fraczki",
+            "payment_method": "transfer",
+            "due_date": date(2026, 12, 24),
+        },
+    )
+    assert group is not None
+    refreshed = svc.get_batch(batch.id)
+    merged = [r for r in refreshed.rows if r.merge_group_id == group]
+    assert len(merged) == 2
+    assert all(r.nip == "7393417426" for r in merged)
+    assert all(r.payment_method == "transfer" for r in merged)
+    # unmerge before commit
+    svc.unmerge_rows(batch.id, group)
+    refreshed = svc.get_batch(batch.id)
+    assert all(r.merge_group_id is None for r in refreshed.rows if r.id in {rows[0].id, rows[1].id})
+
+
+def test_commit_blocked_with_unresolved_no_accounting_write(db, actor):
+    item = _seed_catalog_and_buyers(db)
+    svc = _service(db)
+    payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
+    batch = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_parish_series.xlsx",
+        actor=actor,
+        series_params={
+            "warehouse_item_id": str(item.id),
+            "unit_price": "120",
+            "price_mode": "gross",
+            "vat_rate": "5",
+            "issue_date": "2026-12-10",
+            "sale_date": "2026-12-10",
+        },
+    )
+    before = len(list(db.execute(select(InvoiceORM)).scalars()))
+    with pytest.raises(ValidationError) as ei:
+        svc.commit_batch(batch.id, actor)
+    assert ei.value.details is None or ei.value.details.get("reason") in (
+        None,
+        "unresolved_rows",
+    )
+    after = list(db.execute(select(InvoiceORM)).scalars())
+    assert len(after) == before
+    assert svc.get_batch(batch.id).status != BATCH_COMMITTED
+
+
+def test_duplicate_flags_manual_invoice_different_date(db, actor):
+    item = _seed_catalog_and_buyers(db)
+    svc = _service(db)
+    # Manual invoice outside importer, different issue date
+    buyer = db.execute(select(ContractorORM).where(ContractorORM.nip == "5250000001")).scalar_one()
+    inv = InvoiceORM(
+        number_local="FV/DUP/12/2026",
+        status="accepted",
+        payment_status="unpaid",
+        seller_snapshot_json={"nip": "123"},
+        buyer_snapshot_json={"nip": "5250000001", "name": "Parafia A"},
+        totals_json={"gross": "2400.00"},
+        issue_date=date(2026, 11, 1),
+        sale_date=date(2026, 11, 1),
+        payment_method="cash",
+        direction="sale",
+        import_batch_id=None,
+    )
+    db.add(inv)
+    db.flush()
+    from app.persistence.models.invoice_item import InvoiceItemORM
+
+    db.add(
+        InvoiceItemORM(
+            invoice_id=inv.id,
+            name=f"{item.name} — Jesionowo",
+            quantity=Decimal("20"),
+            unit="szt",
+            unit_price_net=Decimal("114.29"),
+            vat_rate=Decimal("5"),
+            net_amount=Decimal("2285.71"),
+            vat_amount=Decimal("114.29"),
+            gross_amount=Decimal("2400.00"),
+            price_mode="gross",
+            unit_price_gross=Decimal("120.00"),
+            isbn=item.isbn,
+        )
+    )
+    db.flush()
+
+    payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
+    batch = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_parish_series.xlsx",
+        actor=actor,
+        series_params={
+            "warehouse_item_id": str(item.id),
+            "unit_price": "120",
+            "price_mode": "gross",
+            "vat_rate": "5",
+            "issue_date": "2026-12-10",
+            "sale_date": "2026-12-10",
+        },
+    )
+    dup_rows = [r for r in batch.rows if r.status == ROW_POTENTIAL_DUPLICATE]
+    assert len(dup_rows) >= 1
+    assert any("FV/DUP/12/2026" in (m or "") for r in dup_rows for m in (r.validation_messages_json or []))

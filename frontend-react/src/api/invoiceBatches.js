@@ -45,9 +45,12 @@ export const invoiceBatchesApi = {
       .post(`/invoice-batches/${batchId}/rows/${rowId}/acknowledge-duplicate`)
       .then((r) => r.data),
 
-  merge: (batchId, rowIds) =>
+  merge: (batchId, rowIds, resolution) =>
     client
-      .post(`/invoice-batches/${batchId}/merge`, { row_ids: rowIds })
+      .post(`/invoice-batches/${batchId}/merge`, {
+        row_ids: rowIds,
+        ...(resolution ? { resolution } : {}),
+      })
       .then((r) => r.data),
 
   unmerge: (batchId, mergeGroupId) =>
