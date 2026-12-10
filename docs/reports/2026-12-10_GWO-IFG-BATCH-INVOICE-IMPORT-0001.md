@@ -32,10 +32,10 @@ TEST_RESULTS: 1689 PASS ×2; batch unit 16 PASS; scale 1/50/100/500 classify OK
 FULL_SUITE_FAILED: 0
 SKIP_TESTS_REQUIRED: false
 ACCOUNTING_DATA_UNCHANGED: true (brak importu na produkcyjną bazę w testach)
-FINAL_REPO_SHA: (po merge)
-FINAL_RUNTIME_SHA: (po deploy)
-PRODUCTION_HEALTH: (po deploy)
-KNOWN_ISSUES: UI screenshots z preview HTML zgodnego z wizardem; smoke produkcyjny bez create
+FINAL_REPO_SHA: 74f726e
+FINAL_RUNTIME_SHA: 74f726e
+PRODUCTION_HEALTH: ok
+KNOWN_ISSUES: screenshots etapów z preview HTML zgodnego z BatchInvoiceWizard; brak create na prod w testach GWO
 ```
 
 ## 1. Zakres
@@ -99,9 +99,11 @@ Zestawienie PDF: istniejący generator + pole „Identyfikator serii” (`series
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
+
+**Dowód deploy:** PR #36 → `74f726e`; `deploy-ds723.sh` bez SKIP_TESTS (1689 PASS); alembic `t0u1v2w3x4y5`; `/health` ok.
 
 **Uwaga:** `PRODUCTION_VERIFIED` dopiero po akceptacji użytkownika (GWO §17).
 
