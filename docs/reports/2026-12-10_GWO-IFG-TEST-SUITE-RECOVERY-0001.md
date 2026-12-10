@@ -24,9 +24,9 @@ DEPLOY_GATE_RESTORED: true (deploy-ds723.sh path bez SKIP_TESTS=1)
 RUNTIME_REPO_INTEGRITY: worktree CRLF-only drift (3 pliki); HEAD==origin/production@064608d przed tym deployem
 ACCOUNTING_DATA_UNCHANGED: true (brak zmian danych księgowych / brak KSeF live)
 GDD_0025_STATUS: DONE
-FINAL_REPO_SHA: (po merge production)
-FINAL_RUNTIME_SHA: (po deploy DS723+)
-VERDICT: SUCCESS — pełna suite zielona ×2; bramka deploy bez SKIP_TESTS przywrócona
+FINAL_REPO_SHA: e55cbca
+FINAL_RUNTIME_SHA: e55cbca
+VERDICT: SUCCESS — pełna suite zielona ×2; bramka deploy bez SKIP_TESTS przywrócona; health ok
 ```
 
 ## 1. Domknięcie GWO-IFG-FA3-GROSS-MAPPING-0001
@@ -128,10 +128,10 @@ FAILED=0  NEW_SKIPPED=0  NEW_XFAIL=0
 
 - [ ] LOCAL_REVIEW_REQUIRED
 - [ ] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [x] DEPLOYED_TO_DS723
 - [x] PRODUCTION_VERIFIED
 
-*(Wypełnienie końcowych SHA / checkboxów deploy po merge+health — sekcja STATUS KOŃCOWY aktualizowana przy domknięciu.)*
+**Dowód:** PR https://github.com/lukaszwyszom-creator/ifg/pull/34 merged → `e55cbca`; deploy-ds723.sh bez `SKIP_TESTS=1`; `/health` → `"status":"ok"`; runtime HEAD `e55cbca`.
 
 ## Decyzje dla ChatGPT
 
