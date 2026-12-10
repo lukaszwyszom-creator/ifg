@@ -8,6 +8,7 @@ import TransmissionTable from '../../components/dashboard/TransmissionTable';
 import InvoiceForm from '../../components/invoice/InvoiceForm';
 import InvoiceList from '../../components/invoice/InvoiceList';
 import SalesReportDialog from '../../components/invoice/SalesReportDialog';
+import BatchInvoiceWizard from '../../components/invoice/BatchInvoiceWizard';
 import Filters from '../../components/common/Filters';
 import { formatCurrencyPLN } from '../../utils/amountFormatting';
 import OpenInvoicesPanel from './OpenInvoicesPanel';
@@ -40,6 +41,7 @@ export default function AdvancedDashboard() {
   const [saving, setSaving] = useState(false);
   const [listRefreshKey, setListRefreshKey] = useState(0);
   const [salesReportOpen, setSalesReportOpen] = useState(false);
+  const [batchWizardOpen, setBatchWizardOpen] = useState(false);
   const openInvoiceRequestRef = useRef(0);
   const filters = useAppStore((s) => s.filters);
   const setFilters = useAppStore((s) => s.setFilters);
@@ -269,6 +271,13 @@ export default function AdvancedDashboard() {
               >
                 Zestawienie PDF
               </button>
+              <button
+                type="button"
+                className={`btn ${styles.salesReportBtn}`}
+                onClick={() => setBatchWizardOpen(true)}
+              >
+                Faktury seryjne
+              </button>
             </div>
             <SalesReportDialog
               open={salesReportOpen}
@@ -276,6 +285,10 @@ export default function AdvancedDashboard() {
               defaultMonthKey={filters?.month || ''}
               defaultDateFrom={filters?.issue_date_from || ''}
               defaultDateTo={filters?.issue_date_to || ''}
+            />
+            <BatchInvoiceWizard
+              open={batchWizardOpen}
+              onClose={() => setBatchWizardOpen(false)}
             />
             <InvoiceList
               key={listRefreshKey}

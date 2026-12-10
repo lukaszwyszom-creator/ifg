@@ -7,6 +7,7 @@ import { formatAmountByCurrency } from '../../utils/amountFormatting';
 import InvoiceForm from '../../components/invoice/InvoiceForm';
 import InvoiceList from '../../components/invoice/InvoiceList';
 import SalesReportDialog from '../../components/invoice/SalesReportDialog';
+import BatchInvoiceWizard from '../../components/invoice/BatchInvoiceWizard';
 import styles from './SimpleView.module.css';
 
 const GROSS_FIELDS = ['total_gross', 'gross_total', 'amount_gross'];
@@ -83,6 +84,7 @@ export default function SimpleView() {
   const [editLoading, setEditLoading] = useState(false);
   const [editLoadError, setEditLoadError] = useState('');
   const [salesReportOpen, setSalesReportOpen] = useState(false);
+  const [batchWizardOpen, setBatchWizardOpen] = useState(false);
   const openInvoiceRequestRef = useRef(0);
   const loadInvoicePool = useAppStore((s) => s.loadInvoicePool);
   const refreshAllInvoicePools = useAppStore((s) => s.refreshAllInvoicePools);
@@ -372,6 +374,15 @@ export default function SimpleView() {
                 Zestawienie PDF
               </button>
             )}
+            {!showForm && (
+              <button
+                type="button"
+                className={`btn ${styles.reportBtn}`}
+                onClick={() => setBatchWizardOpen(true)}
+              >
+                Faktury seryjne
+              </button>
+            )}
             <button
               className={`btn btn-primary ${styles.newInvoiceBtn}`}
               onClick={() => { setShowForm((v) => !v); setSaved(null); }}
@@ -386,6 +397,15 @@ export default function SimpleView() {
         open={salesReportOpen}
         onClose={() => setSalesReportOpen(false)}
         defaultMonthKey={selectedMonth}
+      />
+
+      <BatchInvoiceWizard
+        open={batchWizardOpen}
+        onClose={() => setBatchWizardOpen(false)}
+        onCommitted={() => {
+          setBatchWizardOpen(false);
+          refreshAllInvoicePools({ force: true }).catch(() => null);
+        }}
       />
 
       {/* Komunikat o sukcesie */}

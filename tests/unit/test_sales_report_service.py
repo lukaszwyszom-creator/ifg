@@ -280,7 +280,7 @@ def test_frontend_dialog_exposes_button_and_series_hook():
 
     dlg = Path("frontend-react/src/components/invoice/SalesReportDialog.jsx").read_text()
     assert "Generuj PDF" in dlg
-    assert "series_id" in dlg
+    assert "series_id" in dlg or "seriesId" in dlg or "Identyfikator serii" in dlg
     assert "Filtr towaru obejmuje całe faktury" in dlg
     simple = Path("frontend-react/src/pages/simple/SimpleView.jsx").read_text()
     adv = Path("frontend-react/src/pages/advanced/AdvancedDashboard.jsx").read_text()

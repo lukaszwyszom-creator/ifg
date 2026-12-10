@@ -1,0 +1,52 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Faktury seryjne</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#e8eef5;margin:0;padding:24px}
+.panel{max-width:1000px;margin:0 auto;background:#fff;border-radius:12px;padding:20px;border:1px solid #ccd}
+h1{color:#962806;margin:0 0 8px;font-size:1.3rem}
+.sub{color:#666;margin:0 0 16px}
+.steps span{display:inline-block;padding:6px 12px;border-radius:999px;margin-right:6px;background:#eee}
+.steps .on{background:#2d8cff;color:#fff}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+label{display:block;font-size:12px;color:#666}
+input,select{width:100%;padding:8px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{border-bottom:1px solid #ddd;padding:6px;text-align:left}
+.box{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.box div{border:1px solid #ddd;border-radius:8px;padding:10px;background:#fafbfc}
+.warn{background:#fff8c5;border:1px solid #d4a72c;padding:10px;border-radius:8px;margin:12px 0}
+.btn{padding:8px 14px;border-radius:8px;border:1px solid #bbb;background:#fff}
+.primary{background:#2d8cff;color:#fff;border-color:#2d8cff}
+</style></head><body>
+<section id="s1" class="panel">
+<h1>Faktury seryjne</h1><p class="sub">Excel → walidacja → zapis w IFG. Bez automatycznej wysyłki do KSeF.</p>
+<div class="steps"><span class="on">1. Konfiguracja</span><span>2. Walidacja</span><span>3. Zatwierdzenie</span></div>
+<div class="grid">
+<div><label>Towar z kartoteki</label><select><option>Missale (szt)</option></select></div>
+<div><label>Cena jednostkowa (wspólna)</label><input value="120.00"></div>
+<div><label>Tryb NETTO/BRUTTO</label><select><option>BRUTTO</option></select></div>
+<div><label>Stawka VAT %</label><input value="5"></div>
+<div><label>Data wystawienia</label><input value="2026-12-10"></div>
+<div><label>Plik XLS / XLSX</label><input value="synthetic_parish_series.xlsx"></div>
+</div>
+<p style="margin-top:16px"><button class="btn">Anuluj</button> <button class="btn primary">Dalej — walidacja</button></p>
+</section>
+<section id="s2" class="panel" style="margin-top:24px">
+<h1>Faktury seryjne</h1><div class="steps"><span>1. Konfiguracja</span><span class="on">2. Walidacja</span><span>3. Zatwierdzenie</span></div>
+<div class="box"><div>Wszystkie<strong>6</strong></div><div>Gotowe<strong>3</strong></div><div>Do poprawy<strong>1</strong></div><div>Pominięte<strong>2</strong></div></div>
+<table><thead><tr><th>#</th><th>Miejscowość</th><th>Kontrahent</th><th>NIP</th><th>Ilość</th><th>Brutto Excel</th><th>Brutto IFG</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>Jesionowo</td><td>Parafia A</td><td>5250000001</td><td>20</td><td>2400</td><td>2400.00</td><td style="color:#1a7f37;font-weight:600">Gotowy</td></tr>
+<tr><td>3</td><td>Frączki</td><td>Parafia A</td><td>5250000001</td><td>10</td><td>1200</td><td>1200.00</td><td style="color:#1a7f37;font-weight:600">Gotowy</td></tr>
+<tr><td>5</td><td>Sumowo</td><td>Parafia C</td><td>5250000003</td><td>5</td><td>600</td><td>600.00</td><td style="color:#9a6700;font-weight:600">Do uzupełnienia</td></tr>
+<tr><td>6</td><td>Omitowo</td><td>Parafia D</td><td>5250000004</td><td>3</td><td>360</td><td>—</td><td style="color:#6e7781">Pominięty</td></tr>
+</tbody></table>
+</section>
+<section id="s3" class="panel" style="margin-top:24px">
+<h1>Faktury seryjne</h1><div class="steps"><span>1. Konfiguracja</span><span>2. Walidacja</span><span class="on">3. Zatwierdzenie</span></div>
+<div class="warn">Faktury zostaną zapisane w IFG ze statusem READY_FOR_SUBMISSION. <strong>Nie będą wysłane do KSeF.</strong></div>
+<div class="box">
+<div>Faktury<strong>3</strong></div><div>Ilość<strong>80</strong></div><div>Brutto<strong>9600.00</strong></div><div>Wpłaty<strong>3400.00</strong></div>
+</div>
+<p><button class="btn primary">Utwórz faktury</button></p>
+</section>
+</body></html>

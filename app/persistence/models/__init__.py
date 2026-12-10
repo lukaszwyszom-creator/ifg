@@ -16,6 +16,11 @@ from app.persistence.models.contractor_override import ContractorOverrideORM
 from app.persistence.models.idempotency_key import IdempotencyKeyORM
 from app.persistence.models.invoice import InvoiceORM
 from app.persistence.models.invoice_advance_link import InvoiceAdvanceLinkORM
+from app.persistence.models.invoice_import_batch import (
+    InvoiceImportBatchORM,
+    InvoiceImportProfileORM,
+    InvoiceImportRowORM,
+)
 from app.persistence.models.invoice_item import InvoiceItemORM
 from app.persistence.models.ksef_session import KSeFSessionORM
 from app.persistence.models.ksef_source_document import KSeFSourceDocumentORM
@@ -45,6 +50,9 @@ __all__ = [
     "ContractorOverrideORM",
     "IdempotencyKeyORM",
     "InvoiceAdvanceLinkORM",
+    "InvoiceImportBatchORM",
+    "InvoiceImportProfileORM",
+    "InvoiceImportRowORM",
     "InvoiceItemORM",
     "InvoiceORM",
     "KSeFSessionORM",

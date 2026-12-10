@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.routers.auth import router as auth_router
 from app.api.routers.contractors import router as contractors_router
 from app.api.routers.health import router as health_router
+from app.api.routers.invoice_batches import router as invoice_batches_router
 from app.api.routers.invoices import router as invoices_router
 from app.api.routers.ksef_session import router as ksef_session_router
 from app.api.routers.ksef_session import router_status as ksef_status_router
@@ -83,6 +84,7 @@ def create_application() -> FastAPI:
     application.include_router(auth_router, prefix=settings.api_v1_prefix)
     application.include_router(contractors_router, prefix=settings.api_v1_prefix)
     application.include_router(invoices_router, prefix=settings.api_v1_prefix)
+    application.include_router(invoice_batches_router, prefix=settings.api_v1_prefix)
     application.include_router(transmissions_router, prefix=settings.api_v1_prefix)
     application.include_router(settings_router, prefix=settings.api_v1_prefix)
     application.include_router(mobile_router, prefix=settings.api_v1_prefix)

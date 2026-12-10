@@ -1,0 +1,977 @@
+"""Batch sale invoice import — validate, edit, commit via InvoiceService."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.core.security import AuthenticatedUser
+from app.core.utils import to_uuid
+from app.domain.enums import InvoiceStatus
+from app.persistence.models.invoice import InvoiceORM
+from app.persistence.models.invoice_import_batch import (
+    InvoiceImportBatchORM,
+    InvoiceImportProfileORM,
+    InvoiceImportRowORM,
+)
+from app.persistence.models.warehouse_item import WarehouseItemORM
+from app.services.batch_import.column_mapping import (
+    DEFAULT_PROFILE_NAME,
+    detect_column_map,
+    extract_mapped,
+    is_skip_fv_mark,
+    looks_like_summary_row,
+)
+from app.services.batch_import.excel_reader import (
+    ExcelImportError,
+    list_sheet_names,
+    read_excel,
+    to_decimal,
+)
+from app.services.batch_import.payment_terms import parse_payment_terms
+from app.services.invoice_totals import InvoiceTotalsCalculator
+
+logger = logging.getLogger(__name__)
+
+ROW_READY = "ready"
+ROW_NEEDS_INPUT = "needs_input"
+ROW_AMOUNT_MISMATCH = "amount_mismatch"
+ROW_POTENTIAL_DUPLICATE = "potential_duplicate"
+ROW_SKIPPED = "skipped"
+ROW_ERROR = "error"
+
+BATCH_DRAFT = "draft"
+BATCH_READY = "ready"
+BATCH_COMMITTED = "committed"
+BATCH_FAILED = "failed"
+
+GROSS_TOLERANCE = Decimal("0.05")
+
+
+def _normalize_nip(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    digits = re.sub(r"\D", "", str(raw))
+    return digits or None
+
+
+def _q2(value: Decimal | None) -> Decimal | None:
+    if value is None:
+        return None
+    return value.quantize(Decimal("0.01"))
+
+
+class BatchImportService:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        invoice_service: Any,
+        payment_service: Any | None = None,
+        contractor_service: Any | None = None,
+    ) -> None:
+        self.session = session
+        self.invoice_service = invoice_service
+        self.payment_service = payment_service
+        self.contractor_service = contractor_service
+
+    # ------------------------------------------------------------------
+    # Profiles
+    # ------------------------------------------------------------------
+
+    def ensure_default_profile(self) -> InvoiceImportProfileORM:
+        existing = self.session.execute(
+            select(InvoiceImportProfileORM).where(
+                InvoiceImportProfileORM.is_default.is_(True)
+            )
+        ).scalar_one_or_none()
+        if existing:
+            return existing
+        by_name = self.session.execute(
+            select(InvoiceImportProfileORM).where(
+                InvoiceImportProfileORM.name == DEFAULT_PROFILE_NAME
+            )
+        ).scalar_one_or_none()
+        if by_name:
+            by_name.is_default = True
+            self.session.flush()
+            return by_name
+        profile = InvoiceImportProfileORM(
+            id=uuid4(),
+            name=DEFAULT_PROFILE_NAME,
+            is_default=True,
+            column_map_json={},  # empty → auto-detect per file
+        )
+        self.session.add(profile)
+        self.session.flush()
+        return profile
+
+    def list_profiles(self) -> list[InvoiceImportProfileORM]:
+        self.ensure_default_profile()
+        return list(
+            self.session.execute(
+                select(InvoiceImportProfileORM).order_by(
+                    InvoiceImportProfileORM.is_default.desc(),
+                    InvoiceImportProfileORM.name.asc(),
+                )
+            ).scalars()
+        )
+
+    def save_profile(
+        self,
+        *,
+        name: str,
+        column_map: dict[str, str],
+        make_default: bool = False,
+        profile_id: UUID | None = None,
+    ) -> InvoiceImportProfileORM:
+        if profile_id:
+            profile = self.session.get(InvoiceImportProfileORM, profile_id)
+            if profile is None:
+                raise NotFoundError("Nie znaleziono profilu mapowania.")
+            profile.name = name.strip() or profile.name
+            profile.column_map_json = column_map
+        else:
+            profile = InvoiceImportProfileORM(
+                id=uuid4(),
+                name=name.strip() or DEFAULT_PROFILE_NAME,
+                is_default=False,
+                column_map_json=column_map,
+            )
+            self.session.add(profile)
+        if make_default:
+            for p in self.list_profiles():
+                p.is_default = p.id == profile.id
+            profile.is_default = True
+        self.session.flush()
+        return profile
+
+    # ------------------------------------------------------------------
+    # Upload / parse
+    # ------------------------------------------------------------------
+
+    def inspect_file(self, payload: bytes) -> dict[str, Any]:
+        fmt, sheets = list_sheet_names(payload)
+        return {"detected_format": fmt, "sheets": sheets}
+
+    def create_batch_from_upload(
+        self,
+        *,
+        payload: bytes,
+        filename: str,
+        actor: AuthenticatedUser,
+        series_params: dict[str, Any],
+        sheet_name: str | None = None,
+        column_map: dict[str, str] | None = None,
+        profile_id: UUID | None = None,
+        resolve_contractors: bool = True,
+    ) -> InvoiceImportBatchORM:
+        file_sha = hashlib.sha256(payload).hexdigest()
+
+        # Duplicate committed file → return existing (idempotent path)
+        committed = self.session.execute(
+            select(InvoiceImportBatchORM).where(
+                InvoiceImportBatchORM.file_sha256 == file_sha,
+                InvoiceImportBatchORM.status == BATCH_COMMITTED,
+            )
+        ).scalar_one_or_none()
+        if committed is not None:
+            return committed
+
+        # Resume unfinished draft with same hash
+        draft = self.session.execute(
+            select(InvoiceImportBatchORM)
+            .where(
+                InvoiceImportBatchORM.file_sha256 == file_sha,
+                InvoiceImportBatchORM.status.in_((BATCH_DRAFT, BATCH_READY)),
+            )
+            .order_by(InvoiceImportBatchORM.created_at.desc())
+        ).scalars().first()
+        if draft is not None:
+            return draft
+
+        try:
+            workbook = read_excel(payload, sheet_name=sheet_name)
+        except ExcelImportError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        sheet = workbook.sheets[0]
+        if sheet_name is None and len(workbook.sheets) > 1:
+            # Caller should pick sheet; still allow first for single-step tests
+            pass
+
+        profile = None
+        if profile_id:
+            profile = self.session.get(InvoiceImportProfileORM, profile_id)
+        if profile is None:
+            profile = self.ensure_default_profile()
+
+        resolved_map = column_map or (profile.column_map_json or {}) or detect_column_map(
+            sheet.headers
+        )
+        if not resolved_map:
+            resolved_map = detect_column_map(sheet.headers)
+
+        self._validate_series_params(series_params)
+        warehouse_item = self._load_warehouse_item(
+            UUID(str(series_params["warehouse_item_id"]))
+        )
+
+        public_id = self._new_public_id()
+        batch = InvoiceImportBatchORM(
+            id=uuid4(),
+            public_id=public_id,
+            status=BATCH_DRAFT,
+            filename=(filename or "import.xlsx")[:512],
+            file_sha256=file_sha,
+            sheet_name=sheet.name,
+            detected_format=workbook.detected_format,
+            profile_id=profile.id,
+            column_map_json=resolved_map,
+            series_params_json=series_params,
+            created_by=to_uuid(actor.user_id),
+        )
+        self.session.add(batch)
+        self.session.flush()
+
+        issue_date = date.fromisoformat(str(series_params["issue_date"]))
+        unit_price = Decimal(str(series_params["unit_price"]))
+        vat_rate = Decimal(str(series_params["vat_rate"]))
+        price_mode = str(series_params.get("price_mode") or "gross")
+        unit = str(series_params.get("unit") or warehouse_item.unit or "szt")
+
+        for raw_row in sheet.rows:
+            mapped = extract_mapped(raw_row, resolved_map)
+            row = self._build_row(
+                batch_id=batch.id,
+                mapped=mapped,
+                issue_date=issue_date,
+                unit_price=unit_price,
+                vat_rate=vat_rate,
+                price_mode=price_mode,
+                product_name=warehouse_item.name,
+                unit=unit,
+            )
+            self.session.add(row)
+        self.session.flush()
+        self.session.refresh(batch)
+
+        if resolve_contractors:
+            self._resolve_contractors_for_batch(batch, actor)
+
+        self._flag_potential_duplicates(batch)
+        self._refresh_batch_summary(batch)
+        self.session.flush()
+        self.session.refresh(batch)
+        return batch
+
+    # ------------------------------------------------------------------
+    # Row edits / merge
+    # ------------------------------------------------------------------
+
+    def get_batch(self, batch_id: UUID) -> InvoiceImportBatchORM:
+        batch = self.session.get(InvoiceImportBatchORM, batch_id)
+        if batch is None:
+            raise NotFoundError(f"Nie znaleziono serii importu {batch_id}.")
+        return batch
+
+    def get_batch_by_public_id(self, public_id: str) -> InvoiceImportBatchORM:
+        batch = self.session.execute(
+            select(InvoiceImportBatchORM).where(
+                InvoiceImportBatchORM.public_id == public_id
+            )
+        ).scalar_one_or_none()
+        if batch is None:
+            raise NotFoundError(f"Nie znaleziono serii {public_id}.")
+        return batch
+
+    def list_batches(self, *, limit: int = 50) -> list[InvoiceImportBatchORM]:
+        return list(
+            self.session.execute(
+                select(InvoiceImportBatchORM)
+                .order_by(InvoiceImportBatchORM.created_at.desc())
+                .limit(limit)
+            ).scalars()
+        )
+
+    def update_row(
+        self,
+        batch_id: UUID,
+        row_id: UUID,
+        patch: dict[str, Any],
+        actor: AuthenticatedUser,
+    ) -> InvoiceImportRowORM:
+        batch = self.get_batch(batch_id)
+        if batch.status == BATCH_COMMITTED:
+            raise ConflictError("Seria została już zatwierdzona — edycja zablokowana.")
+        row = self.session.get(InvoiceImportRowORM, row_id)
+        if row is None or row.batch_id != batch.id:
+            raise NotFoundError("Nie znaleziono wiersza importu.")
+
+        for key in (
+            "locality",
+            "contractor_name",
+            "nip",
+            "notes",
+            "payment_raw",
+            "payment_method",
+            "included",
+        ):
+            if key in patch:
+                setattr(row, key, patch[key])
+        if "nip" in patch:
+            row.nip = _normalize_nip(patch.get("nip"))
+            row.buyer_id = None
+        if "quantity" in patch and patch["quantity"] is not None:
+            row.quantity = Decimal(str(patch["quantity"]))
+        if "amount_paid" in patch:
+            row.amount_paid = (
+                Decimal(str(patch["amount_paid"]))
+                if patch["amount_paid"] is not None
+                else None
+            )
+        if "due_date" in patch:
+            raw = patch["due_date"]
+            row.due_date = date.fromisoformat(raw) if raw else None
+
+        params = batch.series_params_json
+        issue_date = date.fromisoformat(str(params["issue_date"]))
+        if "payment_raw" in patch and "due_date" not in patch:
+            terms = parse_payment_terms(row.payment_raw, issue_date=issue_date)
+            if not terms.needs_input:
+                row.payment_method = terms.payment_method
+                row.due_date = terms.due_date
+
+        self._recompute_row_amounts(row, batch)
+        self._revalidate_row(row, batch)
+        if row.nip and self.contractor_service and not row.buyer_id:
+            self._try_resolve_row_contractor(row, actor)
+        self._refresh_batch_summary(batch)
+        self.session.flush()
+        return row
+
+    def merge_rows(
+        self,
+        batch_id: UUID,
+        row_ids: list[UUID],
+        actor: AuthenticatedUser,
+    ) -> UUID:
+        batch = self.get_batch(batch_id)
+        if batch.status == BATCH_COMMITTED:
+            raise ConflictError("Seria zatwierdzona — łączenie zablokowane.")
+        if len(row_ids) < 2:
+            raise ValidationError("Do połączenia wymagane są co najmniej 2 wiersze.")
+
+        rows = []
+        for rid in row_ids:
+            row = self.session.get(InvoiceImportRowORM, rid)
+            if row is None or row.batch_id != batch.id:
+                raise NotFoundError(f"Brak wiersza {rid}.")
+            if row.status == ROW_SKIPPED or not row.included:
+                raise ValidationError("Nie można łączyć wierszy pominiętych.")
+            rows.append(row)
+
+        nips = { (r.nip or "").strip() for r in rows }
+        if len(nips) > 1:
+            raise ValidationError("Łączenie wymaga tego samego NIP.")
+        buyers = { str(r.buyer_id) for r in rows if r.buyer_id }
+        if len(buyers) > 1:
+            raise ValidationError("Łączenie wymaga tego samego kontrahenta.")
+        methods = { r.payment_method for r in rows }
+        dues = { r.due_date for r in rows }
+        if len(methods) > 1 or len(dues) > 1:
+            raise ValidationError(
+                "Przed połączeniem ujednolić formę płatności i termin."
+            )
+
+        group_id = uuid4()
+        for row in rows:
+            row.merge_group_id = group_id
+        self._refresh_batch_summary(batch)
+        self.session.flush()
+        return group_id
+
+    def unmerge_rows(self, batch_id: UUID, merge_group_id: UUID) -> None:
+        batch = self.get_batch(batch_id)
+        if batch.status == BATCH_COMMITTED:
+            raise ConflictError("Seria zatwierdzona.")
+        for row in batch.rows:
+            if row.merge_group_id == merge_group_id:
+                row.merge_group_id = None
+        self.session.flush()
+
+    # ------------------------------------------------------------------
+    # Commit
+    # ------------------------------------------------------------------
+
+    def commit_batch(self, batch_id: UUID, actor: AuthenticatedUser) -> InvoiceImportBatchORM:
+        batch = (
+            self.session.execute(
+                select(InvoiceImportBatchORM)
+                .where(InvoiceImportBatchORM.id == batch_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+        )
+        if batch is None:
+            # SQLite fallback
+            batch = self.get_batch(batch_id)
+
+        if batch.status == BATCH_COMMITTED:
+            return batch  # idempotent
+
+        # Re-check identical file already committed (race)
+        other = self.session.execute(
+            select(InvoiceImportBatchORM).where(
+                InvoiceImportBatchORM.file_sha256 == batch.file_sha256,
+                InvoiceImportBatchORM.status == BATCH_COMMITTED,
+                InvoiceImportBatchORM.id != batch.id,
+            )
+        ).scalar_one_or_none()
+        if other is not None:
+            raise ConflictError(
+                f"Identyczny plik został już zatwierdzony jako seria {other.public_id}."
+            )
+
+        self._refresh_batch_summary(batch)
+        includable = [
+            r
+            for r in batch.rows
+            if r.included and r.status not in (ROW_SKIPPED,)
+        ]
+        blockers = [
+            r
+            for r in includable
+            if r.status in (ROW_NEEDS_INPUT, ROW_ERROR, ROW_AMOUNT_MISMATCH)
+            or (r.status == ROW_POTENTIAL_DUPLICATE)
+        ]
+        # potential_duplicate requires explicit include confirmation via status→ready
+        hard_blockers = [
+            r
+            for r in includable
+            if r.status in (ROW_NEEDS_INPUT, ROW_ERROR, ROW_AMOUNT_MISMATCH, ROW_POTENTIAL_DUPLICATE)
+        ]
+        if hard_blockers:
+            raise ValidationError(
+                f"Nie można zatwierdzić: {len(hard_blockers)} wierszy wymaga poprawy "
+                f"(statusy: needs_input / error / amount_mismatch / potential_duplicate)."
+            )
+        ready_rows = [r for r in includable if r.status == ROW_READY]
+        if not ready_rows:
+            raise ValidationError("Brak wierszy gotowych do wystawienia.")
+
+        params = batch.series_params_json
+        warehouse_item = self._load_warehouse_item(UUID(str(params["warehouse_item_id"])))
+        issue_date = date.fromisoformat(str(params["issue_date"]))
+        sale_date = date.fromisoformat(str(params["sale_date"]))
+        unit_price = Decimal(str(params["unit_price"]))
+        vat_rate = Decimal(str(params["vat_rate"]))
+        price_mode = str(params.get("price_mode") or "gross")
+        unit = str(params.get("unit") or warehouse_item.unit or "szt")
+        product_name = warehouse_item.name
+
+        # Group by merge_group_id (None → singleton)
+        groups: dict[str, list[InvoiceImportRowORM]] = {}
+        for row in ready_rows:
+            key = str(row.merge_group_id) if row.merge_group_id else f"single:{row.id}"
+            groups.setdefault(key, []).append(row)
+
+        created_ids: list[str] = []
+        try:
+            for _key, group_rows in groups.items():
+                group_rows.sort(key=lambda r: r.source_row_number)
+                primary = group_rows[0]
+                if not primary.buyer_id:
+                    raise ValidationError(
+                        f"Wiersz {primary.source_row_number}: brak kontrahenta (buyer_id)."
+                    )
+                items = []
+                for idx, row in enumerate(group_rows, start=1):
+                    qty = Decimal(str(row.quantity or 0))
+                    if qty <= 0:
+                        raise ValidationError(
+                            f"Wiersz {row.source_row_number}: ilość musi być > 0."
+                        )
+                    line_name = product_name
+                    if row.locality:
+                        line_name = f"{product_name} — {row.locality}"
+                    item: dict[str, Any] = {
+                        "name": line_name,
+                        "quantity": qty,
+                        "unit": unit,
+                        "vat_rate": vat_rate,
+                        "price_mode": price_mode,
+                        "isbn": warehouse_item.isbn,
+                        "sort_order": idx,
+                    }
+                    if price_mode == "gross":
+                        item["unit_price_net"] = Decimal("0")
+                        item["unit_price_gross"] = unit_price
+                    else:
+                        item["unit_price_net"] = unit_price
+                        item["unit_price_gross"] = None
+                    items.append(item)
+
+                amount_paid = sum(
+                    (Decimal(str(r.amount_paid or 0)) for r in group_rows),
+                    Decimal("0"),
+                )
+                if amount_paid < 0:
+                    raise ValidationError("Wpłata nie może być ujemna.")
+
+                create_payload = {
+                    "buyer_id": primary.buyer_id,
+                    "issue_date": issue_date,
+                    "sale_date": sale_date,
+                    "due_date": primary.due_date,
+                    "payment_method": primary.payment_method or "cash",
+                    "currency": "PLN",
+                    "direction": "sale",
+                    "items": items,
+                }
+                invoice = self.invoice_service.create_invoice(create_payload, actor)
+                orm = self.session.get(InvoiceORM, invoice.id)
+                if orm is not None:
+                    orm.import_batch_id = batch.id
+                if (
+                    self.payment_service is not None
+                    and amount_paid > 0
+                ):
+                    self.payment_service.record_invoice_initial_payment(
+                        invoice_id=invoice.id,
+                        amount=amount_paid,
+                        actor=actor,
+                    )
+                for row in group_rows:
+                    row.invoice_id = invoice.id
+                    row.status = ROW_READY
+                created_ids.append(str(invoice.id))
+
+            batch.status = BATCH_COMMITTED
+            batch.committed_at = datetime.now(UTC)
+            batch.commit_summary_json = {
+                "invoice_count": len(created_ids),
+                "invoice_ids": created_ids,
+                "ksef_transmissions_initiated": 0,
+            }
+            self._refresh_batch_summary(batch)
+            self.session.flush()
+            return batch
+        except Exception:
+            batch.status = BATCH_FAILED
+            self.session.flush()
+            raise
+
+    def acknowledge_duplicate(self, batch_id: UUID, row_id: UUID) -> InvoiceImportRowORM:
+        """User consciously accepts potential duplicate → mark ready if otherwise ok."""
+        batch = self.get_batch(batch_id)
+        row = self.session.get(InvoiceImportRowORM, row_id)
+        if row is None or row.batch_id != batch.id:
+            raise NotFoundError("Nie znaleziono wiersza.")
+        if row.status != ROW_POTENTIAL_DUPLICATE:
+            return row
+        row.status = ROW_READY
+        msgs = list(row.validation_messages_json or [])
+        msgs.append("Potencjalny duplikat zaakceptowany przez użytkownika.")
+        row.validation_messages_json = msgs
+        self._refresh_batch_summary(batch)
+        self.session.flush()
+        return row
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+
+    def _new_public_id(self) -> str:
+        stamp = datetime.now(UTC).strftime("%Y%m%d")
+        return f"IB-{stamp}-{uuid4().hex[:8].upper()}"
+
+    def _validate_series_params(self, params: dict[str, Any]) -> None:
+        required = (
+            "warehouse_item_id",
+            "unit_price",
+            "vat_rate",
+            "price_mode",
+            "issue_date",
+            "sale_date",
+        )
+        missing = [k for k in required if not params.get(k) and params.get(k) != 0]
+        if missing:
+            raise ValidationError(f"Brak parametrów serii: {', '.join(missing)}.")
+        if str(params.get("price_mode")) not in ("net", "gross"):
+            raise ValidationError("price_mode musi być 'net' lub 'gross'.")
+        if Decimal(str(params["unit_price"])) <= 0:
+            raise ValidationError("Cena jednostkowa musi być > 0.")
+
+    def _load_warehouse_item(self, item_id: UUID) -> WarehouseItemORM:
+        item = self.session.get(WarehouseItemORM, item_id)
+        if item is None:
+            raise NotFoundError(f"Nie znaleziono towaru {item_id}.")
+        return item
+
+    def _build_row(
+        self,
+        *,
+        batch_id: UUID,
+        mapped: dict[str, Any],
+        issue_date: date,
+        unit_price: Decimal,
+        vat_rate: Decimal,
+        price_mode: str,
+        product_name: str,
+        unit: str,
+    ) -> InvoiceImportRowORM:
+        source_row = int(mapped.get("_source_row") or 0)
+        fv_mark = mapped.get("fv_mark")
+        quantity = to_decimal(mapped.get("quantity"))
+        excel_gross = to_decimal(mapped.get("excel_gross"))
+        amount_paid = to_decimal(mapped.get("amount_paid"))
+        excel_balance = to_decimal(mapped.get("excel_balance"))
+        nip = _normalize_nip(mapped.get("nip"))
+        contractor_name = (
+            str(mapped.get("contractor_name")).strip()
+            if mapped.get("contractor_name") is not None
+            else None
+        ) or None
+        locality = (
+            str(mapped.get("locality")).strip()
+            if mapped.get("locality") is not None
+            else None
+        ) or None
+        notes = (
+            str(mapped.get("notes")).strip()
+            if mapped.get("notes") is not None
+            else None
+        ) or None
+        payment_raw = mapped.get("payment_raw")
+
+        row = InvoiceImportRowORM(
+            id=uuid4(),
+            batch_id=batch_id,
+            source_row_number=source_row,
+            status=ROW_READY,
+            included=True,
+            locality=locality,
+            contractor_name=contractor_name,
+            nip=nip,
+            quantity=quantity,
+            excel_gross=excel_gross,
+            amount_paid=amount_paid if amount_paid is not None else Decimal("0"),
+            excel_balance=excel_balance,
+            payment_raw=str(payment_raw).strip() if payment_raw is not None else None,
+            notes=notes,
+            fv_mark=str(fv_mark).strip() if fv_mark is not None else None,
+            raw_json={k: (str(v) if isinstance(v, (date, datetime, Decimal)) else v) for k, v in mapped.items()},
+            validation_messages_json=[],
+        )
+
+        if is_skip_fv_mark(fv_mark) or looks_like_summary_row(mapped):
+            row.status = ROW_SKIPPED
+            row.included = False
+            row.validation_messages_json = ["Pominięty (znak FV lub wiersz podsumowania)."]
+            return row
+
+        terms = parse_payment_terms(payment_raw, issue_date=issue_date)
+        row.payment_method = terms.payment_method
+        row.due_date = terms.due_date
+
+        self._recompute_row_amounts_values(
+            row, unit_price=unit_price, vat_rate=vat_rate, price_mode=price_mode
+        )
+        messages: list[str] = []
+        if terms.needs_input:
+            row.status = ROW_NEEDS_INPUT
+            messages.append(terms.message or "Wymagane uzupełnienie terminu.")
+        if quantity is None or quantity <= 0:
+            row.status = ROW_ERROR
+            messages.append("Brak lub nieprawidłowa ilość.")
+        if amount_paid is not None and amount_paid < 0:
+            row.status = ROW_ERROR
+            messages.append("Wpłata ujemna.")
+        if not nip and not contractor_name:
+            row.status = ROW_NEEDS_INPUT
+            messages.append("Brak NIP i nazwy kontrahenta.")
+        if (
+            row.computed_gross is not None
+            and excel_gross is not None
+            and abs(row.computed_gross - excel_gross) > GROSS_TOLERANCE
+        ):
+            if row.status == ROW_READY:
+                row.status = ROW_AMOUNT_MISMATCH
+            messages.append(
+                f"Rozbieżność brutto: Excel={excel_gross} IFG={row.computed_gross}."
+            )
+        if terms.payment_method is None and not terms.needs_input:
+            row.payment_method = "cash"
+        row.validation_messages_json = messages
+        return row
+
+    def _recompute_row_amounts_values(
+        self,
+        row: InvoiceImportRowORM,
+        *,
+        unit_price: Decimal,
+        vat_rate: Decimal,
+        price_mode: str,
+    ) -> None:
+        qty = Decimal(str(row.quantity or 0))
+        if qty <= 0:
+            row.computed_net = None
+            row.computed_vat = None
+            row.computed_gross = None
+            return
+        item_dict: dict[str, Any] = {
+            "name": "tmp",
+            "quantity": qty,
+            "unit": "szt",
+            "vat_rate": vat_rate,
+            "price_mode": price_mode,
+        }
+        if price_mode == "gross":
+            item_dict["unit_price_net"] = Decimal("0")
+            item_dict["unit_price_gross"] = unit_price
+        else:
+            item_dict["unit_price_net"] = unit_price
+        items = InvoiceTotalsCalculator.build_items([item_dict])
+        net, vat, gross = InvoiceTotalsCalculator.calculate_totals(items)
+        row.computed_net = _q2(net)
+        row.computed_vat = _q2(vat)
+        row.computed_gross = _q2(gross)
+
+    def _recompute_row_amounts(
+        self, row: InvoiceImportRowORM, batch: InvoiceImportBatchORM
+    ) -> None:
+        params = batch.series_params_json
+        self._recompute_row_amounts_values(
+            row,
+            unit_price=Decimal(str(params["unit_price"])),
+            vat_rate=Decimal(str(params["vat_rate"])),
+            price_mode=str(params.get("price_mode") or "gross"),
+        )
+
+    def _revalidate_row(
+        self, row: InvoiceImportRowORM, batch: InvoiceImportBatchORM
+    ) -> None:
+        if row.status == ROW_SKIPPED or not row.included:
+            return
+        messages: list[str] = []
+        params = batch.series_params_json
+        issue_date = date.fromisoformat(str(params["issue_date"]))
+        if row.quantity is None or row.quantity <= 0:
+            row.status = ROW_ERROR
+            messages.append("Brak lub nieprawidłowa ilość.")
+        elif row.amount_paid is not None and row.amount_paid < 0:
+            row.status = ROW_ERROR
+            messages.append("Wpłata ujemna.")
+        elif not row.nip and not row.contractor_name:
+            row.status = ROW_NEEDS_INPUT
+            messages.append("Brak NIP i nazwy kontrahenta.")
+        elif row.due_date is None or row.payment_method is None:
+            # try re-parse
+            terms = parse_payment_terms(row.payment_raw, issue_date=issue_date)
+            if terms.needs_input or terms.due_date is None or terms.payment_method is None:
+                row.status = ROW_NEEDS_INPUT
+                messages.append(terms.message or "Uzupełnij termin i formę płatności.")
+            else:
+                row.payment_method = terms.payment_method
+                row.due_date = terms.due_date
+                row.status = ROW_READY
+        else:
+            row.status = ROW_READY
+
+        if (
+            row.computed_gross is not None
+            and row.excel_gross is not None
+            and abs(row.computed_gross - row.excel_gross) > GROSS_TOLERANCE
+        ):
+            row.status = ROW_AMOUNT_MISMATCH
+            messages.append(
+                f"Rozbieżność brutto: Excel={row.excel_gross} IFG={row.computed_gross}."
+            )
+        if not row.buyer_id and row.nip:
+            if row.status == ROW_READY:
+                row.status = ROW_NEEDS_INPUT
+            messages.append("Kontrahent nierozwiązany — REGON/ręcznie.")
+        row.validation_messages_json = messages
+
+    def _resolve_contractors_for_batch(
+        self, batch: InvoiceImportBatchORM, actor: AuthenticatedUser
+    ) -> None:
+        rows = list(
+            self.session.execute(
+                select(InvoiceImportRowORM).where(
+                    InvoiceImportRowORM.batch_id == batch.id
+                )
+            ).scalars()
+        )
+        for row in rows:
+            if row.status == ROW_SKIPPED or not row.included:
+                continue
+            self._try_resolve_row_contractor(row, actor)
+
+    def _try_resolve_row_contractor(
+        self, row: InvoiceImportRowORM, actor: AuthenticatedUser
+    ) -> None:
+        if not row.nip:
+            msgs = list(row.validation_messages_json or [])
+            if row.contractor_name:
+                if row.status == ROW_READY:
+                    row.status = ROW_NEEDS_INPUT
+                msgs.append("Brak NIP — dodaj kontrahenta ręcznie lub uzupełnij NIP.")
+                row.validation_messages_json = msgs
+            return
+
+        # 1) Local DB only (no REGON side-effects inside import transaction)
+        from app.persistence.repositories.contractor_repository import ContractorRepository
+
+        local = ContractorRepository(self.session).get_by_nip(row.nip)
+        if local is not None:
+            row.buyer_id = local.id
+            if not row.contractor_name:
+                row.contractor_name = local.name
+            return
+
+        if self.contractor_service is None:
+            msgs = list(row.validation_messages_json or [])
+            msgs.append(f"Brak kontrahenta lokalnie dla NIP {row.nip}.")
+            row.validation_messages_json = msgs
+            if row.status == ROW_READY:
+                row.status = ROW_NEEDS_INPUT
+            return
+
+        # 2) Controlled REGON (sequential; failures leave row editable)
+        try:
+            result = self.contractor_service.get_by_nip(row.nip, actor)
+            buyer_id = result.get("id") or result.get("contractor_id")
+            if buyer_id:
+                row.buyer_id = UUID(str(buyer_id))
+                if not row.contractor_name:
+                    row.contractor_name = result.get("name")
+                return
+        except Exception as exc:  # noqa: BLE001 — keep row editable
+            logger.info("REGON/local lookup failed for NIP %s: %s", row.nip, exc)
+
+        msgs = list(row.validation_messages_json or [])
+        msgs.append(
+            f"Nie znaleziono kontrahenta dla NIP {row.nip} — REGON/ręcznie."
+        )
+        row.validation_messages_json = msgs
+        if row.status == ROW_READY:
+            row.status = ROW_NEEDS_INPUT
+
+    def _flag_potential_duplicates(self, batch: InvoiceImportBatchORM) -> None:
+        params = batch.series_params_json
+        issue_date = date.fromisoformat(str(params["issue_date"]))
+        unit_price = Decimal(str(params["unit_price"]))
+        warehouse_item_id = str(params["warehouse_item_id"])
+        for row in batch.rows:
+            if row.status in (ROW_SKIPPED, ROW_ERROR) or not row.included:
+                continue
+            if not row.nip or row.quantity is None:
+                continue
+            # Look for similar committed invoices same day / NIP / qty / price
+            stmt = (
+                select(InvoiceORM)
+                .where(
+                    InvoiceORM.direction == "sale",
+                    InvoiceORM.issue_date == issue_date,
+                    InvoiceORM.import_batch_id.is_not(None),
+                )
+                .limit(200)
+            )
+            candidates = list(self.session.execute(stmt).scalars())
+            for inv in candidates:
+                nip = str((inv.buyer_snapshot_json or {}).get("nip") or "").replace("-", "")
+                if nip != row.nip:
+                    continue
+                # crude qty match on first item
+                if not inv.items:
+                    continue
+                item = inv.items[0]
+                if abs(Decimal(str(item.quantity)) - Decimal(str(row.quantity))) > Decimal("0.0001"):
+                    continue
+                # price proximity
+                if item.unit_price_gross and abs(
+                    Decimal(str(item.unit_price_gross)) - unit_price
+                ) <= Decimal("0.01"):
+                    row.status = ROW_POTENTIAL_DUPLICATE
+                    msgs = list(row.validation_messages_json or [])
+                    msgs.append(
+                        f"Podobieństwo do faktury {inv.number_local} (seria wcześniejsza)."
+                    )
+                    row.validation_messages_json = msgs
+                    break
+                if item.price_mode != "gross" and abs(
+                    Decimal(str(item.unit_price_net)) - unit_price
+                ) <= Decimal("0.01"):
+                    # only if same warehouse product name roughly
+                    _ = warehouse_item_id
+                    row.status = ROW_POTENTIAL_DUPLICATE
+                    msgs = list(row.validation_messages_json or [])
+                    msgs.append(
+                        f"Podobieństwo do faktury {inv.number_local}."
+                    )
+                    row.validation_messages_json = msgs
+                    break
+
+    def _refresh_batch_summary(self, batch: InvoiceImportBatchORM) -> None:
+        rows = list(batch.rows)
+        counts = {
+            "total": len(rows),
+            "ready": sum(1 for r in rows if r.status == ROW_READY and r.included),
+            "needs_input": sum(1 for r in rows if r.status == ROW_NEEDS_INPUT),
+            "amount_mismatch": sum(1 for r in rows if r.status == ROW_AMOUNT_MISMATCH),
+            "potential_duplicate": sum(1 for r in rows if r.status == ROW_POTENTIAL_DUPLICATE),
+            "skipped": sum(1 for r in rows if r.status == ROW_SKIPPED or not r.included),
+            "error": sum(1 for r in rows if r.status == ROW_ERROR),
+        }
+        included = [r for r in rows if r.included and r.status != ROW_SKIPPED]
+        qty = sum((Decimal(str(r.quantity or 0)) for r in included), Decimal("0"))
+        net = sum((Decimal(str(r.computed_net or 0)) for r in included), Decimal("0"))
+        vat = sum((Decimal(str(r.computed_vat or 0)) for r in included), Decimal("0"))
+        gross = sum((Decimal(str(r.computed_gross or 0)) for r in included), Decimal("0"))
+        paid = sum((Decimal(str(r.amount_paid or 0)) for r in included), Decimal("0"))
+        # invoice groups estimate
+        groups = set()
+        singles = 0
+        for r in included:
+            if r.status != ROW_READY:
+                continue
+            if r.merge_group_id:
+                groups.add(str(r.merge_group_id))
+            else:
+                singles += 1
+        invoice_estimate = len(groups) + singles
+        batch.validation_summary_json = {
+            "counts": counts,
+            "totals": {
+                "quantity": str(qty),
+                "net": str(_q2(net) or 0),
+                "vat": str(_q2(vat) or 0),
+                "gross": str(_q2(gross) or 0),
+                "amount_paid": str(_q2(paid) or 0),
+                "remaining": str(_q2(gross - paid) or 0),
+            },
+            "invoice_estimate": invoice_estimate,
+        }
+        if batch.status != BATCH_COMMITTED:
+            if counts["ready"] > 0 and all(
+                c == 0
+                for c in (
+                    counts["needs_input"],
+                    counts["amount_mismatch"],
+                    counts["potential_duplicate"],
+                    counts["error"],
+                )
+            ):
+                batch.status = BATCH_READY
+            else:
+                batch.status = BATCH_DRAFT
