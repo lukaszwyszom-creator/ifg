@@ -5,7 +5,7 @@
 **Zakres danych weryfikacji:** 2026-12-01 … 2026-12-31 — **34 faktury / 35 pozycji**
 
 ## STATUS
-READY_FOR_DEPLOY → po merge/deploy: DEPLOYED_TO_DS723 (bez PRODUCTION_VERIFIED do akceptacji)
+DEPLOYED_TO_DS723 — oczekiwanie na akceptację użytkownika przed PRODUCTION_VERIFIED
 
 ## VERDICT
 GO
@@ -76,9 +76,16 @@ To **nie** jest domyślanie z formy zadeklarowanej na FV (deklarowana gotówka w
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
+
+## Production smoke
+
+- FINAL_REPO_SHA / RUNTIME: `c4d8e4d6b8dfc20d6b59b502ec7dbe65b84367cb`
+- Guardian prod health: PASS
+- Prod PDF Dec 2026: HTTP 200, `%PDF-`, 44461 B, layout markers `summary-row` / `(kont.)` obecne
+- PR: https://github.com/lukaszwyszom-creator/ifg/pull/27
 
 ## Decyzje dla ChatGPT
 
