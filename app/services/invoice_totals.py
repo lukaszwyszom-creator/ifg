@@ -162,13 +162,26 @@ class InvoiceTotalsCalculator:
                         )
                     )
                     continue
-                # Qty/price changed without explicit mode: prefer gross basis from stored totals.
-                if existing_item.quantity > 0 and existing_item.gross_total > 0:
+                # Explicit unit_price_net change without mode → NET (user edited price).
+                # Qty-only change on legacy with clean stored gross → keep GROSS basis.
+                # Never apply old unit_gross to a newly supplied different unit_price_net.
+                existing_unit_net = _q(existing_item.unit_price_net)
+                incoming_unit_net = (
+                    _q(unit_price_net) if unit_price_net > Decimal("0") else existing_unit_net
+                )
+                if (
+                    unit_price_net > Decimal("0")
+                    and incoming_unit_net != existing_unit_net
+                ):
+                    price_mode = "net"
+                elif existing_item.quantity > 0 and existing_item.gross_total > 0:
                     derived_unit_gross = _q(
                         existing_item.gross_total / existing_item.quantity
                     )
-                    if _q(derived_unit_gross * existing_item.quantity) == _q(
-                        existing_item.gross_total
+                    if (
+                        _q(derived_unit_gross * existing_item.quantity)
+                        == _q(existing_item.gross_total)
+                        and incoming_unit_net == existing_unit_net
                     ):
                         price_mode = "gross"
                         unit_price_gross = derived_unit_gross

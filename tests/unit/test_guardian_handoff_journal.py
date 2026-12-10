@@ -90,9 +90,9 @@ def _publish_report(root: Path, name: str) -> int:
 
 def test_sequential_numbering_three_handoffs(tmp_path: Path):
     _init_journal(tmp_path)
-    assert _publish_report(tmp_path, "2026-07-11_GWO-TEST-0001_A.md") == 0
-    assert _publish_report(tmp_path, "2026-07-11_GWO-TEST-0002_B.md") == 0
-    assert _publish_report(tmp_path, "2026-07-11_GWO-TEST-0003_C.md") == 0
+    assert _publish_report(tmp_path, "2026-07-11_GWO-IFG-0001_A.md") == 0
+    assert _publish_report(tmp_path, "2026-07-11_GWO-IFG-0002_B.md") == 0
+    assert _publish_report(tmp_path, "2026-07-11_GWO-IFG-0003_C.md") == 0
 
     index = load_index(tmp_path / "docs" / "handoff" / "index.json")
     assert index.count == 3
@@ -110,7 +110,7 @@ def test_sequential_numbering_three_handoffs(tmp_path: Path):
 
 def test_restart_process_does_not_reset_index(tmp_path: Path):
     _init_journal(tmp_path)
-    _publish_report(tmp_path, "2026-07-11_GWO-TEST-1001_A.md")
+    _publish_report(tmp_path, "2026-07-11_GWO-IFG-1001_A.md")
     index_path = tmp_path / "docs" / "handoff" / "index.json"
     saved = index_path.read_text(encoding="utf-8")
 
@@ -122,7 +122,7 @@ def test_restart_process_does_not_reset_index(tmp_path: Path):
 
 def test_handoff_id_conflict_when_target_exists(tmp_path: Path):
     _init_journal(tmp_path)
-    _write_report(tmp_path / "docs" / "reports" / "2026-07-11_GWO-TEST-2001_A.md", "# GWO\n\n## Decyzje dla ChatGPT\n\nBrak.\n")
+    _write_report(tmp_path / "docs" / "reports" / "2026-07-11_GWO-IFG-2001_A.md", "# GWO\n\n## Decyzje dla ChatGPT\n\nBrak.\n")
     (tmp_path / "docs" / "handoff" / "HANDOFF-0001.md").write_text("existing\n", encoding="utf-8")
     assert run_ifg_handoff_latest(root=tmp_path, copy_to_clipboard=False) == 1
     assert load_index(tmp_path / "docs" / "handoff" / "index.json").next_handoff_id == 1

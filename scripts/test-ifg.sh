@@ -5,6 +5,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+echo "[test-ifg] ensure KSeF official PDF tool deps"
+cd "${REPO_ROOT}/tools/ksef-official-pdf"
+if [[ ! -d node_modules ]]; then
+  npm ci
+fi
+
 echo "[test-ifg] backend: pytest tests/unit"
 cd "${REPO_ROOT}"
 PYTHON="python3"

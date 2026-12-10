@@ -21,7 +21,13 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-123")
 
-from app.api.deps import get_current_user, get_idempotency_service, get_invoice_service, get_payment_service
+from app.api.deps import (
+    get_current_user,
+    get_idempotency_service,
+    get_invoice_service,
+    get_payment_service,
+    get_settings_service,
+)
 from app.core.security import AuthenticatedUser
 from app.domain.enums import InvoiceStatus
 from app.domain.exceptions import InvalidInvoiceError
@@ -30,6 +36,7 @@ from app.main import app
 from app.services.idempotency_service import IdempotencyService
 from app.services.invoice_service import InvoiceService
 from app.services.payment_service import PaymentService
+from app.services.settings_service import SettingsService
 
 
 # ---------------------------------------------------------------------------
@@ -106,16 +113,49 @@ def mock_payment_service() -> MagicMock:
 
 
 @pytest.fixture()
+def mock_settings_service() -> MagicMock:
+    svc = MagicMock(spec=SettingsService)
+    svc.get_settings.return_value = {
+        "seller_nip": "1234567890",
+        "seller_name": "Sprzedawca",
+        "seller_street": "ul. Testowa",
+        "seller_building_no": "1",
+        "seller_postal_code": "00-001",
+        "seller_city": "Warszawa",
+        "seller_country": "PL",
+        "seller_bank_account": "12101010450004752236000000",
+    }
+    svc.build_company_snapshot.return_value = {
+        "nip": "1234567890",
+        "name": "Sprzedawca",
+        "street": "ul. Testowa",
+        "building_no": "1",
+        "postal_code": "00-001",
+        "city": "Warszawa",
+        "country": "PL",
+        "bank_account": "12101010450004752236000000",
+    }
+    return svc
+
+
+@pytest.fixture()
 def actor() -> AuthenticatedUser:
     return _make_actor()
 
 
 @pytest.fixture()
-def client(mock_invoice_service, mock_payment_service, mock_idempotency_service, actor) -> TestClient:
+def client(
+    mock_invoice_service,
+    mock_payment_service,
+    mock_idempotency_service,
+    mock_settings_service,
+    actor,
+) -> TestClient:
     app.dependency_overrides[get_current_user] = lambda: actor
     app.dependency_overrides[get_invoice_service] = lambda: mock_invoice_service
     app.dependency_overrides[get_payment_service] = lambda: mock_payment_service
     app.dependency_overrides[get_idempotency_service] = lambda: mock_idempotency_service
+    app.dependency_overrides[get_settings_service] = lambda: mock_settings_service
     _patch = mock.patch("app.services.auth_service.AuthService.bootstrap_initial_admin")
     _patch.start()
     with TestClient(app, raise_server_exceptions=True) as c:
@@ -485,11 +525,26 @@ class TestCreateInvoiceValidation:
 # ---------------------------------------------------------------------------
 
 class TestInvoicePdf:
+    """HTTP wiring for sale PDF — renderer izolowany mockiem (bez DB transmissions)."""
+
+    _MIN_PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n" + (b"x" * 120)
+
     def test_returns_pdf_content(self, client, mock_invoice_service):
         inv = _make_invoice(InvoiceStatus.ACCEPTED, "FV/2026/001")
         mock_invoice_service.get_invoice.return_value = inv
+        mock_invoice_service.compute_remaining_amounts.return_value = {inv.id: Decimal("0")}
 
-        res = client.get(f"/api/v1/invoices/{inv.id}/pdf")
+        with (
+            mock.patch(
+                "app.api.routers.invoices.render_invoice_pdf",
+                return_value=self._MIN_PDF,
+            ),
+            mock.patch(
+                "app.api.routers.invoices._ksef_xml_bytes_for_invoice",
+                return_value=None,
+            ),
+        ):
+            res = client.get(f"/api/v1/invoices/{inv.id}/pdf")
 
         assert res.status_code == 200
         assert "application/pdf" in res.headers["content-type"]
@@ -498,16 +553,38 @@ class TestInvoicePdf:
     def test_pdf_response_has_payload(self, client, mock_invoice_service):
         inv = _make_invoice(InvoiceStatus.ACCEPTED, "FV/2026/001")
         mock_invoice_service.get_invoice.return_value = inv
+        mock_invoice_service.compute_remaining_amounts.return_value = {inv.id: Decimal("0")}
 
-        res = client.get(f"/api/v1/invoices/{inv.id}/pdf")
+        with (
+            mock.patch(
+                "app.api.routers.invoices.render_invoice_pdf",
+                return_value=self._MIN_PDF,
+            ),
+            mock.patch(
+                "app.api.routers.invoices._ksef_xml_bytes_for_invoice",
+                return_value=None,
+            ),
+        ):
+            res = client.get(f"/api/v1/invoices/{inv.id}/pdf")
 
         assert len(res.content) > 100
 
     def test_pdf_response_has_pdf_footer(self, client, mock_invoice_service):
         inv = _make_invoice(InvoiceStatus.ACCEPTED, "FV/2026/001")
         mock_invoice_service.get_invoice.return_value = inv
+        mock_invoice_service.compute_remaining_amounts.return_value = {inv.id: Decimal("0")}
 
-        res = client.get(f"/api/v1/invoices/{inv.id}/pdf")
+        with (
+            mock.patch(
+                "app.api.routers.invoices.render_invoice_pdf",
+                return_value=self._MIN_PDF,
+            ),
+            mock.patch(
+                "app.api.routers.invoices._ksef_xml_bytes_for_invoice",
+                return_value=None,
+            ),
+        ):
+            res = client.get(f"/api/v1/invoices/{inv.id}/pdf")
 
         assert b"%%EOF" in res.content
 

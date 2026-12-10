@@ -118,22 +118,29 @@ def test_run_ifg_handoff_latest_writes_journal_handoff(tmp_path: Path):
 def test_cli_ifg_handoff_latest_dispatch(monkeypatch):
     captured: dict[str, object] = {}
 
-    def _fake_run_ifg_handoff_latest(*, limit: int, copy_to_clipboard: bool, include_all: bool, reset_state: bool):
+    def _fake_run_ifg_handoff_latest(
+        *,
+        limit: int,
+        copy_to_clipboard: bool,
+        include_all: bool,
+        reset_state: bool,
+        explicit_report=None,
+        **_kwargs,
+    ):
         captured["limit"] = limit
         captured["copy_to_clipboard"] = copy_to_clipboard
         captured["include_all"] = include_all
         captured["reset_state"] = reset_state
+        captured["explicit_report"] = explicit_report
         return 0
 
     monkeypatch.setattr(cli, "run_ifg_handoff_latest", _fake_run_ifg_handoff_latest)
     code = cli.main(["ifg", "handoff", "latest", "--limit", "3", "--no-clipboard", "--all", "--reset"])
     assert code == 0
-    assert captured == {
-        "limit": 3,
-        "copy_to_clipboard": False,
-        "include_all": True,
-        "reset_state": True,
-    }
+    assert captured["limit"] == 3
+    assert captured["copy_to_clipboard"] is False
+    assert captured["include_all"] is True
+    assert captured["reset_state"] is True
 
 
 def test_extract_decision_points_from_decision_section():
@@ -212,6 +219,7 @@ def test_handoff_aggregate_preserves_report_order(tmp_path: Path):
 
 
 def test_handoff_pending_first_then_empty_then_new(tmp_path: Path):
+    """Kontrakt: po wysłaniu najnowszego NIE spadamy do starszych unsent."""
     _init_journal(tmp_path)
     reports = tmp_path / "docs" / "reports"
     _write_report(reports / "2026-07-09_GWO-IFG-1001_A.md", "# GWO-IFG-1001\n\n## Decyzje dla ChatGPT\n\nBrak.\n")
@@ -228,28 +236,26 @@ def test_handoff_pending_first_then_empty_then_new(tmp_path: Path):
     assert "GWO-IFG-1002" in text1
     assert "HANDOFF-0001" in text1
 
+    # Najnowszy już sent → brak fallbacku do starszego 1001.
     code2 = run_ifg_handoff_latest(root=tmp_path, today=dt.date(2026, 7, 9), copy_to_clipboard=False)
     assert code2 == 0
-    text2 = _latest_handoff_text(tmp_path)
-    assert "Liczba znalezionych raportów: 1" in text2
-    assert "GWO-IFG-1001" in text2
-    assert "HANDOFF-0002" in text2
+    assert "HANDOFF-0001" in _latest_handoff_text(tmp_path)
 
     code3 = run_ifg_handoff_latest(root=tmp_path, today=dt.date(2026, 7, 9), copy_to_clipboard=False)
     assert code3 == 0
-    assert "HANDOFF-0002" in _latest_handoff_text(tmp_path)
+    assert "HANDOFF-0001" in _latest_handoff_text(tmp_path)
 
     _write_report(
         reports / "2026-07-09_GWO-IFG-1003_C.md",
         "# GWO-IFG-1003\n\n## Decyzje dla ChatGPT\n\n- Czy zrobić krok C?\n",
-        mtime_offset_s=1,
+        mtime_offset_s=2,
     )
     code4 = run_ifg_handoff_latest(root=tmp_path, today=dt.date(2026, 7, 9), copy_to_clipboard=False)
     assert code4 == 0
     text4 = _latest_handoff_text(tmp_path)
     assert "Liczba znalezionych raportów: 1" in text4
     assert "GWO-IFG-1003" in text4
-    assert "HANDOFF-0003" in text4
+    assert "HANDOFF-0002" in text4
 
 
 def test_handoff_all_ignores_state(tmp_path: Path):

@@ -364,11 +364,29 @@ class TestInvoiceNumberSequential:
             totals_json={"total_net": "100", "total_vat": "23", "total_gross": "123"},
             issue_date=date(2026, 4, 1),
             sale_date=date(2026, 4, 1),
-            direction="purchase",
+            direction="sale",
             currency="PLN",
             created_by=user.id,
         )
         db.add(inv)
+        db.flush()
+        # mark_as_ready → validate_sale_formal_requirements wymaga ≥1 pozycji
+        # ze spójnymi sumami względem totals_json.
+        db.add(
+            InvoiceItemORM(
+                id=uuid.uuid4(),
+                invoice_id=inv.id,
+                name="Usługa testowa",
+                quantity=Decimal("1"),
+                unit="szt",
+                unit_price_net=Decimal("100.00"),
+                vat_rate=Decimal("23.00"),
+                net_amount=Decimal("100.00"),
+                vat_amount=Decimal("23.00"),
+                gross_amount=Decimal("123.00"),
+                sort_order=1,
+            )
+        )
         db.flush()
         return inv
 

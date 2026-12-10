@@ -76,6 +76,19 @@ class TransmissionRepository:
         self.session.flush()
         return transmission
 
+    def get_invoice_ids_with_transmissions(
+        self, invoice_ids: Sequence[UUID]
+    ) -> set[UUID]:
+        """Zwraca podzbiór ``invoice_ids``, dla których istnieje ≥1 transmisja."""
+        if not invoice_ids:
+            return set()
+        query = (
+            select(TransmissionORM.invoice_id)
+            .where(TransmissionORM.invoice_id.in_(list(invoice_ids)))
+            .distinct()
+        )
+        return set(self.session.execute(query).scalars().all())
+
     def get_latest_ksef_errors_for_invoices(self, invoice_ids: list[UUID]) -> dict[UUID, str]:
         if not invoice_ids:
             return {}

@@ -75,12 +75,12 @@ class TestTransitionTo:
 
     def test_sending_to_accepted_without_number_raises(self):
         inv = _make_invoice(InvoiceStatus.SENDING)
-        with pytest.raises(InvalidStatusTransitionError, match="wymaga number_local"):
+        with pytest.raises(InvalidStatusTransitionError, match="numeru lokalnego"):
             inv.transition_to(InvoiceStatus.ACCEPTED)
 
     def test_sending_to_rejected_without_number_raises(self):
         inv = _make_invoice(InvoiceStatus.SENDING)
-        with pytest.raises(InvalidStatusTransitionError, match="wymaga number_local"):
+        with pytest.raises(InvalidStatusTransitionError, match="numeru lokalnego"):
             inv.transition_to(InvoiceStatus.REJECTED)
 
     def test_purchase_sending_to_accepted_without_number_is_allowed(self):

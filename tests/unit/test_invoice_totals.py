@@ -192,6 +192,43 @@ def test_unchanged_save_preserves_legacy_gross_amounts() -> None:
     assert rebuilt[0].net_total == Decimal("2285.71")
 
 
+def test_legacy_explicit_unit_net_change_uses_net_mode() -> None:
+    """Zmiana unit_price_net bez price_mode nie może dziedziczyć starego unit_gross."""
+    from app.domain.models.invoice import InvoiceItem
+
+    existing = [
+        InvoiceItem(
+            name="Towar",
+            quantity=Decimal("1"),
+            unit="szt.",
+            unit_price_net=Decimal("100.00"),
+            vat_rate=Decimal("23"),
+            net_total=Decimal("100.00"),
+            vat_total=Decimal("23.00"),
+            gross_total=Decimal("123.00"),
+            sort_order=1,
+            price_mode=None,
+            unit_price_gross=None,
+        )
+    ]
+    rebuilt = InvoiceTotalsCalculator.build_items(
+        [
+            {
+                "name": "Pozycja edytowana",
+                "quantity": "3",
+                "unit": "szt.",
+                "price_mode": None,
+                "unit_price_net": "50.00",
+                "vat_rate": "23",
+            }
+        ],
+        existing_items=existing,
+    )
+    assert rebuilt[0].price_mode == "net"
+    assert rebuilt[0].net_total == Decimal("150.00")
+    assert rebuilt[0].gross_total == Decimal("184.50")
+
+
 def test_net_recalc_from_rounded_unit_differs_from_gross() -> None:
     """Document the bug mode: net×114.29 for qty=20 → 2400.09."""
     items = InvoiceTotalsCalculator.build_items(

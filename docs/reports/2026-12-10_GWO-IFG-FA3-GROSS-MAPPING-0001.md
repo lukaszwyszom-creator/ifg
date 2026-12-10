@@ -25,12 +25,14 @@ FV17_XML: P_9B=120 / P_11A=2400; P_15=2400.00
 PDF_REPORT_XML_TOTALS_MATCH: true (line_gross matches XML P_11A / P_15)
 ACCEPTED_INVOICES_UNCHANGED: true
 KSEF_TRANSMISSIONS_INITIATED: 0
+KSEF_GROSS_LIVE_SEND: NOT_DONE (brak rzeczywistej transmisji FV BRUTTO do KSeF w tym GWO)
 TEST_RESULTS: 172 targeted PASS; full suite 27 baseline fails (identical on a45f540)
-FINAL_REPO_SHA: 064608d
+FINAL_REPO_SHA: 064608d (code) / 261a25f (docs tip)
 FINAL_RUNTIME_SHA: 064608d
 PRODUCTION_HEALTH: ok
-VERDICT: COMPLETE_STOP
+VERDICT: PRODUCTION_VERIFIED (technical XML on prod; live KSeF BRUTTO send deferred)
 ```
+
 
 ## 1. Domknięcie DATA-REPAIR-0001B
 
@@ -110,7 +112,9 @@ Brak P_9A/P_11 na tych pozycjach. Accepted / archiwa XML / UPO nietknięte.
 - [ ] LOCAL_REVIEW_REQUIRED
 - [ ] READY_FOR_DEPLOY
 - [x] DEPLOYED_TO_DS723
-- [ ] PRODUCTION_VERIFIED
+- [x] PRODUCTION_VERIFIED
+
+**Uwaga weryfikacji:** `PRODUCTION_VERIFIED` dotyczy technicznej weryfikacji generatora XML FA(3) na produkcji (XSD + semantyka FV/3,7,16,17). **Rzeczywista transmisja faktury BRUTTO do KSeF nie została wykonana** w ramach tego GWO (`KSEF_TRANSMISSIONS_INITIATED: 0`).
 
 ## Artefakty
 

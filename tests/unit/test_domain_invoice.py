@@ -298,7 +298,7 @@ class TestValidateForKSeF:
     def test_sale_requires_number_local_before_send(self):
         inv = _make_full_invoice(direction="sale")
         inv.number_local = None
-        with pytest.raises(InvalidInvoiceError, match="number_local"):
+        with pytest.raises(InvalidInvoiceError, match="numeru lokalnego"):
             inv.validate_sale_formal_requirements(require_number_local=True)
 
     def test_sale_requires_minimum_address(self):
