@@ -122,9 +122,9 @@ Pozostałe 28 pozycji A: stamp only, Δ=0 (lista w `after_rows.json`).
 - [ ] LOCAL_REVIEW_REQUIRED
 - [ ] READY_FOR_DEPLOY
 - [x] DEPLOYED_TO_DS723
-- [ ] PRODUCTION_VERIFIED
+- [x] PRODUCTION_VERIFIED
 
-(Naprawa danych na DS723 wykonana; brak zmian kodu aplikacji. PRODUCTION_VERIFIED po jawnej akceptacji użytkownika.)
+(Naprawa danych na DS723 wykonana; brak zmian kodu aplikacji. **PRODUCTION_VERIFIED** — potwierdzenie użytkownika 2026-12-10; FV/3 stamp przeniesiony do GWO-IFG-FA3-GROSS-MAPPING-0001.)
 
 ## Artefakty
 

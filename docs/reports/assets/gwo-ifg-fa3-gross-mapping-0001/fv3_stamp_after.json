@@ -1,0 +1,20 @@
+[
+  {
+    "id": "9c2b24f6-732e-4556-bc56-af70f3a10e08",
+    "name": "Kościoły Archidiecezji Warmińskiej t.I - Jesionowo",
+    "price_mode": "gross",
+    "unit_price_gross": "120.0000",
+    "net": "1142.86",
+    "vat": "57.14",
+    "gross": "1200.00"
+  },
+  {
+    "id": "59861ebf-d308-4c05-bc43-535bf58c9391",
+    "name": "Kościoły Archidiecezji Warmińskiej t.I - Frączki",
+    "price_mode": "gross",
+    "unit_price_gross": "120.0000",
+    "net": "1142.86",
+    "vat": "57.14",
+    "gross": "1200.00"
+  }
+]

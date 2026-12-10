@@ -28,6 +28,8 @@ def _make_item(
     vat_total: str = "23.00",
     gross_total: str = "123.00",
     sort_order: int = 1,
+    price_mode: str | None = None,
+    unit_price_gross: str | None = None,
 ) -> InvoiceItem:
     return InvoiceItem(
         name=name,
@@ -39,6 +41,10 @@ def _make_item(
         vat_total=Decimal(vat_total),
         gross_total=Decimal(gross_total),
         sort_order=sort_order,
+        price_mode=price_mode,
+        unit_price_gross=(
+            Decimal(unit_price_gross) if unit_price_gross is not None else None
+        ),
     )
 
 
@@ -384,6 +390,7 @@ class TestInvoiceItems:
             net_total="200.00",
             vat_total="10.00",
             gross_total="210.00",
+            price_mode="net",
         )
         xml = KSeFMapper.invoice_to_xml(
             _make_invoice(
@@ -396,8 +403,10 @@ class TestInvoiceItems:
         root = _parse_xml(xml)
         fa = _find(root, "Fa")
         row = fa.find(f"{{{_NS_FA}}}FaWiersz")
+        assert row.find(f"{{{_NS_FA}}}P_9A").text == "100.00"
         assert row.find(f"{{{_NS_FA}}}P_11").text == "200.00"
         assert row.find(f"{{{_NS_FA}}}P_12").text == "5"
+        assert row.find(f"{{{_NS_FA}}}P_9B") is None
         assert row.find(f"{{{_NS_FA}}}P_11A") is None
 
         child_tags = [el.tag.split("}")[-1] for el in row]
@@ -405,6 +414,205 @@ class TestInvoiceItems:
         assert "P_11A" not in child_tags
 
         KSeFMapper.validate_xml_against_xsd(xml)
+
+    def test_gross_mode_emits_p9b_p11a_without_p9a_p11(self):
+        """Art. 106e ust. 7/8: BRUTTO → P_9B/P_11A, bez P_9A/P_11."""
+        item = _make_item(
+            name="Kościoły t.I",
+            quantity="20",
+            unit_price_net="114.29",
+            vat_rate="5",
+            net_total="2285.71",
+            vat_total="114.29",
+            gross_total="2400.00",
+            price_mode="gross",
+            unit_price_gross="120.00",
+        )
+        xml = KSeFMapper.invoice_to_xml(
+            _make_invoice(
+                items=[item],
+                total_net="2285.71",
+                total_vat="114.29",
+                total_gross="2400.00",
+            )
+        )
+        root = _parse_xml(xml)
+        fa = _find(root, "Fa")
+        row = fa.find(f"{{{_NS_FA}}}FaWiersz")
+        assert row.find(f"{{{_NS_FA}}}P_9B").text == "120.00"
+        assert row.find(f"{{{_NS_FA}}}P_11A").text == "2400.00"
+        assert row.find(f"{{{_NS_FA}}}P_9A") is None
+        assert row.find(f"{{{_NS_FA}}}P_11") is None
+        assert row.find(f"{{{_NS_FA}}}P_11Vat").text == "114.29"
+        assert row.find(f"{{{_NS_FA}}}P_12").text == "5"
+        assert _text(root, "Fa", "P_15") == "2400.00"
+        assert _text(root, "Fa", "P_13_3") == "2285.71"
+        assert _text(root, "Fa", "P_14_3") == "114.29"
+        KSeFMapper.validate_xml_against_xsd(xml)
+
+    def test_gross_mode_qty_50_rounding_integrity(self):
+        item = _make_item(
+            quantity="50",
+            unit_price_net="114.29",
+            vat_rate="5",
+            net_total="5714.29",
+            vat_total="285.71",
+            gross_total="6000.00",
+            price_mode="gross",
+            unit_price_gross="120.00",
+        )
+        xml = KSeFMapper.invoice_to_xml(
+            _make_invoice(
+                items=[item],
+                total_net="5714.29",
+                total_vat="285.71",
+                total_gross="6000.00",
+            )
+        )
+        root = _parse_xml(xml)
+        row = _find(root, "Fa").find(f"{{{_NS_FA}}}FaWiersz")
+        assert row.find(f"{{{_NS_FA}}}P_9B").text == "120.00"
+        assert row.find(f"{{{_NS_FA}}}P_11A").text == "6000.00"
+        assert _text(root, "Fa", "P_15") == "6000.00"
+        KSeFMapper.validate_xml_against_xsd(xml)
+
+    def test_gross_two_lines_fv3_like_stored_totals(self):
+        """Dwupozycyjna FV jak FV/3 — zapisane sumy 2285.72/114.28/2400.00."""
+        items = [
+            _make_item(
+                name="Towar - Jesionowo",
+                quantity="10",
+                unit_price_net="114.29",
+                vat_rate="5",
+                net_total="1142.86",
+                vat_total="57.14",
+                gross_total="1200.00",
+                sort_order=1,
+                price_mode="gross",
+                unit_price_gross="120.00",
+            ),
+            _make_item(
+                name="Towar - Frączki",
+                quantity="10",
+                unit_price_net="114.29",
+                vat_rate="5",
+                net_total="1142.86",
+                vat_total="57.14",
+                gross_total="1200.00",
+                sort_order=2,
+                price_mode="gross",
+                unit_price_gross="120.00",
+            ),
+        ]
+        xml = KSeFMapper.invoice_to_xml(
+            _make_invoice(
+                items=items,
+                total_net="2285.72",
+                total_vat="114.28",
+                total_gross="2400.00",
+            )
+        )
+        root = _parse_xml(xml)
+        fa = _find(root, "Fa")
+        rows = fa.findall(f"{{{_NS_FA}}}FaWiersz")
+        assert len(rows) == 2
+        for row in rows:
+            assert row.find(f"{{{_NS_FA}}}P_9B").text == "120.00"
+            assert row.find(f"{{{_NS_FA}}}P_11A").text == "1200.00"
+            assert row.find(f"{{{_NS_FA}}}P_9A") is None
+            assert row.find(f"{{{_NS_FA}}}P_11") is None
+        # Podsumowanie ze zsumowanych pozycji (aggregate), nie z „zgadywanego” netto.
+        assert _text(root, "Fa", "P_13_3") == "2285.72"
+        assert _text(root, "Fa", "P_14_3") == "114.28"
+        assert _text(root, "Fa", "P_15") == "2400.00"
+        KSeFMapper.validate_xml_against_xsd(xml)
+
+    def test_legacy_null_price_mode_keeps_net_fields(self):
+        item = _make_item(
+            vat_rate="5",
+            unit_price_net="100.00",
+            net_total="100.00",
+            vat_total="5.00",
+            gross_total="105.00",
+            price_mode=None,
+        )
+        xml = KSeFMapper.invoice_to_xml(
+            _make_invoice(
+                items=[item],
+                total_net="100.00",
+                total_vat="5.00",
+                total_gross="105.00",
+            )
+        )
+        root = _parse_xml(xml)
+        row = _find(root, "Fa").find(f"{{{_NS_FA}}}FaWiersz")
+        assert row.find(f"{{{_NS_FA}}}P_9A") is not None
+        assert row.find(f"{{{_NS_FA}}}P_11") is not None
+        assert row.find(f"{{{_NS_FA}}}P_9B") is None
+        assert row.find(f"{{{_NS_FA}}}P_11A") is None
+        KSeFMapper.validate_xml_against_xsd(xml)
+
+    def test_mixed_net_and_gross_lines_xsd_allowed(self):
+        """XSD FA(3) dopuszcza różne pola cenowe per FaWiersz."""
+        items = [
+            _make_item(
+                name="Netto",
+                quantity="1",
+                unit_price_net="100.00",
+                vat_rate="23",
+                net_total="100.00",
+                vat_total="23.00",
+                gross_total="123.00",
+                sort_order=1,
+                price_mode="net",
+            ),
+            _make_item(
+                name="Brutto",
+                quantity="10",
+                unit_price_net="114.29",
+                vat_rate="5",
+                net_total="1142.86",
+                vat_total="57.14",
+                gross_total="1200.00",
+                sort_order=2,
+                price_mode="gross",
+                unit_price_gross="120.00",
+            ),
+        ]
+        xml = KSeFMapper.invoice_to_xml(
+            _make_invoice(
+                items=items,
+                total_net="1242.86",
+                total_vat="80.14",
+                total_gross="1323.00",
+            )
+        )
+        root = _parse_xml(xml)
+        rows = _find(root, "Fa").findall(f"{{{_NS_FA}}}FaWiersz")
+        assert rows[0].find(f"{{{_NS_FA}}}P_9A") is not None
+        assert rows[0].find(f"{{{_NS_FA}}}P_11A") is None
+        assert rows[1].find(f"{{{_NS_FA}}}P_9B") is not None
+        assert rows[1].find(f"{{{_NS_FA}}}P_9A") is None
+        KSeFMapper.validate_xml_against_xsd(xml)
+
+    def test_gross_mode_missing_unit_price_gross_blocks(self):
+        item = _make_item(
+            price_mode="gross",
+            unit_price_gross=None,
+            gross_total="120.00",
+            vat_rate="5",
+            net_total="114.29",
+            vat_total="5.71",
+        )
+        with pytest.raises(KSeFMappingError, match="unit_price_gross"):
+            KSeFMapper.invoice_to_xml(
+                _make_invoice(
+                    items=[item],
+                    total_net="114.29",
+                    total_vat="5.71",
+                    total_gross="120.00",
+                )
+            )
 
 
 class TestValidateXml:

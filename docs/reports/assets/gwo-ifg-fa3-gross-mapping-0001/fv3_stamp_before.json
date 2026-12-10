@@ -1,0 +1,42 @@
+{
+  "invoice": {
+    "id": "9bdc83c1-1d65-460d-a48a-dfb632d61d37",
+    "number_local": "FV/3/12/2026",
+    "status": "ready_for_submission",
+    "ksef_reference_number": null,
+    "totals_json": {
+      "total_net": "2285.72",
+      "total_vat": "114.28",
+      "total_gross": "2400.00"
+    }
+  },
+  "items": [
+    {
+      "id": "9c2b24f6-732e-4556-bc56-af70f3a10e08",
+      "name": "Kościoły Archidiecezji Warmińskiej t.I - Jesionowo",
+      "quantity": "10.0000",
+      "unit_price_net": "114.29",
+      "vat_rate": "5.00",
+      "net_amount": "1142.86",
+      "vat_amount": "57.14",
+      "gross_amount": "1200.00",
+      "price_mode": null,
+      "unit_price_gross": null,
+      "sort_order": 1
+    },
+    {
+      "id": "59861ebf-d308-4c05-bc43-535bf58c9391",
+      "name": "Kościoły Archidiecezji Warmińskiej t.I - Frączki",
+      "quantity": "10.0000",
+      "unit_price_net": "114.29",
+      "vat_rate": "5.00",
+      "net_amount": "1142.86",
+      "vat_amount": "57.14",
+      "gross_amount": "1200.00",
+      "price_mode": null,
+      "unit_price_gross": null,
+      "sort_order": 2
+    }
+  ],
+  "created_at": "2026-12-10T02:16:17.673436+00:00"
+}
