@@ -46,20 +46,9 @@ export const invoiceBatchesApi = {
       .post(`/invoice-batches/${batchId}/rows/${rowId}/acknowledge-duplicate`)
       .then((r) => r.data),
 
-  /** Zwraca kanoniczny ImportBatchResponse po połączeniu. */
-  merge: (batchId, rowIds, resolution) =>
-    client
-      .post(`/invoice-batches/${batchId}/merge`, {
-        row_ids: rowIds,
-        ...(resolution ? { resolution } : {}),
-      })
-      .then((r) => r.data),
-
-  /** Zwraca kanoniczny ImportBatchResponse po rozłączeniu. */
-  unmerge: (batchId, mergeGroupId) =>
-    client
-      .post(`/invoice-batches/${batchId}/unmerge/${mergeGroupId}`)
-      .then((r) => r.data),
+  /** Anuluj niezakończoną serię (draft/ready/failed) — nie tyka committed. */
+  cancel: (batchId) =>
+    client.post(`/invoice-batches/${batchId}/cancel`).then((r) => r.data),
 
   commit: (batchId) =>
     client

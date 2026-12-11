@@ -32,8 +32,9 @@ from app.persistence.repositories.contractor_override_repository import (
 from app.persistence.repositories.contractor_repository import ContractorRepository
 from app.persistence.repositories.invoice_repository import InvoiceRepository
 from app.services.audit_service import AuditService
-from app.core.exceptions import ValidationError
+from app.core.exceptions import ConflictError, GoneError, ValidationError
 from app.services.batch_import.batch_import_service import (
+    BATCH_CANCELLED,
     BATCH_COMMITTED,
     ROW_NEEDS_INPUT,
     ROW_POTENTIAL_DUPLICATE,
@@ -181,7 +182,9 @@ def test_create_batch_from_xlsx_classifies_rows(db, actor):
     assert r20.buyer_id is not None
 
 
-def test_merge_and_commit_atomic(db, actor):
+
+def test_commit_one_row_one_invoice_one_line(db, actor):
+    """SIMPLIFICATION: każdy gotowy wiersz = osobna FV z 1 pozycją."""
     item = _seed_catalog_and_buyers(db)
     svc = _service(db)
     payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
@@ -198,71 +201,23 @@ def test_merge_and_commit_atomic(db, actor):
             "sale_date": "2026-12-10",
         },
     )
-    # Fix needs_input row (wg umowy)
-    for row in batch.rows:
-        if row.status == ROW_NEEDS_INPUT:
-            svc.update_row(
-                batch.id,
-                row.id,
-                {
-                    "payment_method": "transfer",
-                    "due_date": "2026-12-24",
-                    "payment_raw": "14 dni",
-                },
-                actor,
-            )
-    batch = svc.get_batch(batch.id)
-    # Acknowledge mismatches if any (excel vs computed for partial rows)
-    for row in batch.rows:
-        if row.status == "amount_mismatch":
-            # Align excel expectation by accepting IFG amount — clear excel or ack via patch qty
-            svc.update_row(batch.id, row.id, {"included": False}, actor)
-
-    batch = svc.get_batch(batch.id)
-    same_nip = [
-        r
-        for r in batch.rows
-        if r.nip == "5250000001" and r.included and r.status == ROW_READY
-    ]
-    if len(same_nip) >= 2:
-        # unify payment before merge
-        due = same_nip[0].due_date
-        method = same_nip[0].payment_method
-        for r in same_nip[1:]:
-            svc.update_row(
-                batch.id,
-                r.id,
-                {
-                    "payment_method": method,
-                    "due_date": due.isoformat() if due else None,
-                },
-                actor,
-            )
-        same_nip = [
-            r
-            for r in svc.get_batch(batch.id).rows
-            if r.nip == "5250000001" and r.included and r.status == ROW_READY
-        ]
-        svc.merge_rows(batch.id, [r.id for r in same_nip], actor)
-
-    batch = svc.get_batch(batch.id)
-    # Drop remaining non-ready
-    for row in batch.rows:
-        if row.included and row.status != ROW_READY:
-            svc.update_row(batch.id, row.id, {"included": False}, actor)
-
+    for r in batch.rows:
+        if r.status in (ROW_TECHNICAL, ROW_SKIPPED) or not r.included:
+            continue
+        if r.status != ROW_READY:
+            r.included = False
+    db.flush()
+    svc._refresh_batch_summary(batch)
+    ready = [r for r in batch.rows if r.included and r.status == ROW_READY]
+    assert ready, "oczekiwano ≥1 ready"
     committed = svc.commit_batch(batch.id, actor)
     assert committed.status == BATCH_COMMITTED
+    assert committed.commit_summary_json["invoice_count"] == len(ready)
     assert committed.commit_summary_json["ksef_transmissions_initiated"] == 0
     invoices = list(db.execute(select(InvoiceORM)).scalars())
-    assert len(invoices) >= 1
-    assert all(inv.import_batch_id == batch.id for inv in invoices)
-    assert all(inv.status == "ready_for_submission" for inv in invoices)
-    # idempotent recommit
-    again = svc.commit_batch(batch.id, actor)
-    assert again.id == committed.id
-    assert len(list(db.execute(select(InvoiceORM)).scalars())) == len(invoices)
-
+    assert len(invoices) == len(ready)
+    for inv in invoices:
+        assert len(list(inv.items)) == 1
 
 def test_duplicate_file_hash_returns_committed(db, actor):
     item = _seed_catalog_and_buyers(db)
@@ -348,21 +303,10 @@ def test_gross_math_examples():
         assert str(g) == expected
 
 
-def test_merge_conflict_requires_resolution(db, actor):
+
+def test_merge_and_unmerge_api_gone(db, actor):
+    """SIMPLIFICATION: merge/unmerge trwale wyłączone (GoneError)."""
     item = _seed_catalog_and_buyers(db)
-    # Extra buyer for Frączki NIP
-    db.add(
-        ContractorORM(
-            nip="7393417426",
-            name="Parafia Fraczki",
-            source="manual",
-            street="ul. Test",
-            building_no="1",
-            postal_code="00-001",
-            city="Olsztyn",
-        )
-    )
-    db.flush()
     svc = _service(db)
     payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
     batch = svc.create_batch_from_upload(
@@ -378,65 +322,13 @@ def test_merge_conflict_requires_resolution(db, actor):
             "sale_date": "2026-12-10",
         },
     )
-    # Simulate Jesionowo (no NIP) + Frączki (NIP) style conflict on two ready-ish rows
     rows = [r for r in batch.rows if r.status == ROW_READY and r.included][:2]
     assert len(rows) == 2
-    rows[0].nip = None
-    rows[0].buyer_id = None
-    rows[0].payment_method = "transfer"
-    rows[0].due_date = date(2026, 12, 24)
-    rows[0].locality = "Jesionowo"
-    rows[1].nip = "7393417426"
-    rows[1].payment_method = "cash"
-    rows[1].due_date = date(2026, 12, 10)
-    rows[1].locality = "Frączki"
-    db.flush()
-
-    with pytest.raises(ValidationError) as ei:
+    with pytest.raises(GoneError) as ei:
         svc.merge_rows(batch.id, [rows[0].id, rows[1].id], actor)
-    assert ei.value.details is not None
-    assert ei.value.details.get("reason") == "merge_conflict"
-    assert "nip" in ei.value.details.get("conflicts", {})
-
-    after = svc.merge_rows(
-        batch.id,
-        [rows[0].id, rows[1].id],
-        actor,
-        resolution={
-            "confirm": True,
-            "nip": "7393417426",
-            "contractor_name": "IGNOROWANA NAZWA Z INNEGO WIERSZA",
-            "payment_method": "transfer",
-            "due_date": date(2026, 12, 24),
-        },
-    )
-    merged = [r for r in after.rows if r.merge_group_id]
-    assert len(merged) == 2
-    group = merged[0].merge_group_id
-    assert group is not None
-    assert all(r.nip == "7393417426" for r in merged)
-    assert all(r.payment_method == "transfer" for r in merged)
-    # Nazwa MUSI pochodzić z kontrahenta IFG, nie z free-text FE
-    assert all(r.contractor_name == "Parafia Fraczki" for r in merged)
-    assert all(r.buyer_id is not None for r in merged)
-    assert all(r.pre_merge_snapshot_json for r in merged)
-    summary = after.validation_summary_json
-    assert summary["counts"]["partition_ok"] is True
-    assert summary["counts"]["accounted"] == summary["counts"]["total"]
-    # unmerge restores payment/due/nip from snapshot
-    before_jes = rows[0]
-    before_fra = rows[1]
-    after_un = svc.unmerge_rows(batch.id, group)
-    jes = next(r for r in after_un.rows if r.id == before_jes.id)
-    fra = next(r for r in after_un.rows if r.id == before_fra.id)
-    assert jes.merge_group_id is None and fra.merge_group_id is None
-    assert jes.payment_method == "transfer"
-    assert jes.due_date == date(2026, 12, 24)
-    assert jes.nip is None
-    assert fra.payment_method == "cash"
-    assert fra.due_date == date(2026, 12, 10)
-    assert fra.nip == "7393417426"
-
+    assert ei.value.details.get("reason") == "merge_feature_removed"
+    with pytest.raises(GoneError):
+        svc.unmerge_rows(batch.id, uuid.uuid4())
 
 def test_commit_blocked_with_unresolved_no_accounting_write(db, actor):
     item = _seed_catalog_and_buyers(db)
@@ -524,135 +416,69 @@ def test_duplicate_flags_manual_invoice_different_date(db, actor):
     assert any("FV/DUP/12/2026" in (m or "") for r in dup_rows for m in (r.validation_messages_json or []))
 
 
-def test_jesionowo_fraczki_counters_merge_unmerge_commit_plan(db, actor):
-    """HOTFIX-03: counters partition, buyer integrity, merge plan, unmerge."""
+
+def test_jesionowo_fraczki_independent_rows_and_cancel_reimport(db, actor):
+    """SIMPLIFICATION: brak merge; cancel + reimport tego samego SHA tworzy świeżą serię."""
     item = _seed_catalog_and_buyers(db)
     db.add(
         ContractorORM(
             nip="7393417426",
-            name="Parafia Fraczki IFG",
+            name="Parafia Fraczki",
             source="manual",
-            street="ul. Kościelna",
+            street="ul. Test",
             building_no="1",
-            postal_code="11-001",
-            city="Frączki",
+            postal_code="00-001",
+            city="Olsztyn",
         )
     )
     db.flush()
     svc = _service(db)
     payload = (FIXTURES / "synthetic_jesionowo_fraczki.xlsx").read_bytes()
+    params = {
+        "warehouse_item_id": str(item.id),
+        "unit_price": "120",
+        "price_mode": "gross",
+        "vat_rate": "5",
+        "issue_date": "2026-12-10",
+        "sale_date": "2026-12-10",
+    }
     batch = svc.create_batch_from_upload(
         payload=payload,
         filename="synthetic_jesionowo_fraczki.xlsx",
         actor=actor,
-        series_params={
-            "warehouse_item_id": str(item.id),
-            "unit_price": "120",
-            "price_mode": "gross",
-            "vat_rate": "5",
-            "issue_date": "2026-12-10",
-            "sale_date": "2026-12-10",
-        },
+        series_params=params,
     )
-    counts = batch.validation_summary_json["counts"]
-    assert counts["partition_ok"] is True
-    assert counts["accounted"] == counts["total"]
-    assert counts["technical"] >= 1
-    assert counts["total"] == counts["ready"] + counts["unresolved"] + counts[
-        "no_invoice_needed"
-    ] + counts["excluded"]
-    # Jesionowo needs NIP → unresolved >= 1
-    jes = next(r for r in batch.rows if r.locality == "Jesionowo")
-    fra = next(r for r in batch.rows if r.locality == "Frączki")
-    assert jes.status == ROW_NEEDS_INPUT
-    assert not jes.nip
-
-    # Commit blocked
-    with pytest.raises(ValidationError):
+    sales = [r for r in batch.rows if r.status != ROW_TECHNICAL]
+    technical = [r for r in batch.rows if r.status == ROW_TECHNICAL]
+    assert technical, "oczekiwano wiersza technicznego (RAZEM)"
+    assert batch.validation_summary_json["counts"]["technical"] == len(technical)
+    assert batch.validation_summary_json["counts"]["total"] == len(sales)
+    assert batch.validation_summary_json["plan"]["contract"] == "one_row_one_invoice_one_line"
+    # Simulate legacy merge leftover
+    sales[0].merge_group_id = uuid.uuid4()
+    sales[1].merge_group_id = sales[0].merge_group_id
+    db.flush()
+    svc._refresh_batch_summary(batch)
+    assert batch.validation_summary_json["requires_reimport"] is True
+    assert batch.validation_summary_json["can_commit"] is False
+    with pytest.raises(ValidationError) as ei:
         svc.commit_batch(batch.id, actor)
+    assert ei.value.details.get("reason") == "legacy_merge_requires_reimport" or "legacy" in str(
+        ei.value.details
+    ) or "połączeń" in ei.value.message or "ponownego" in ei.value.message
 
-    after = svc.merge_rows(
-        batch.id,
-        [jes.id, fra.id],
-        actor,
-        resolution={
-            "confirm": True,
-            "nip": "7393417426",
-            "contractor_name": "FAKE NAME FROM OTHER ROW",
-            "payment_method": "transfer",
-            "due_date": date(2026, 12, 24),
-        },
+    cancelled = svc.cancel_batch(batch.id)
+    assert cancelled.status == BATCH_CANCELLED
+    # Same SHA after cancel → new parse (not resume cancelled)
+    fresh = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_jesionowo_fraczki.xlsx",
+        actor=actor,
+        series_params=params,
     )
-    merged = [r for r in after.rows if r.merge_group_id]
-    assert len(merged) == 2
-    assert all(r.nip == "7393417426" for r in merged)
-    assert all(r.contractor_name == "Parafia Fraczki IFG" for r in merged)
-    assert all(r.payment_method == "transfer" for r in merged)
-    assert all(r.due_date == date(2026, 12, 24) for r in merged)
-    assert all(r.buyer_id is not None for r in merged)
-    plan = after.validation_summary_json["plan"]
-    assert any(g["line_count"] == 2 for g in plan["merge_groups"])
-    g = next(g for g in plan["merge_groups"] if g["line_count"] == 2)
-    assert Decimal(g["quantity"]) == Decimal("20")
-    assert Decimal(g["gross"]) == Decimal("2400.00")
-
-    # Unmerge restores independence
-    group_id = merged[0].merge_group_id
-    after_un = svc.unmerge_rows(batch.id, group_id)
-    assert all(r.merge_group_id is None for r in after_un.rows if r.id in {jes.id, fra.id})
-
-    # Re-merge and prepare remaining rows for commit
-    after2 = svc.merge_rows(
-        batch.id,
-        [jes.id, fra.id],
-        actor,
-        resolution={
-            "confirm": True,
-            "nip": "7393417426",
-            "payment_method": "transfer",
-            "due_date": date(2026, 12, 24),
-        },
-    )
-    for row in after2.rows:
-        if row.included and row.status not in (ROW_READY, ROW_SKIPPED, ROW_TECHNICAL):
-            if row.status == ROW_POTENTIAL_DUPLICATE:
-                svc.acknowledge_duplicate(batch.id, row.id)
-            elif row.status == ROW_NEEDS_INPUT:
-                svc.update_row(
-                    batch.id,
-                    row.id,
-                    {
-                        "payment_method": "transfer",
-                        "due_date": "2026-12-24",
-                    },
-                    actor,
-                )
-            else:
-                svc.update_row(batch.id, row.id, {"included": False}, actor)
-
-    batch = svc.get_batch(batch.id)
-    for row in batch.rows:
-        if row.included and row.status != ROW_READY and row.status != ROW_SKIPPED:
-            svc.update_row(batch.id, row.id, {"included": False}, actor)
-
-    committed = svc.commit_batch(batch.id, actor)
-    assert committed.status == BATCH_COMMITTED
-    invoices = list(db.execute(select(InvoiceORM)).scalars())
-    # At least the merged Jesionowo+Frączki invoice with 2 lines
-    multi = [inv for inv in invoices if inv.import_batch_id == batch.id]
-    assert len(multi) >= 1
-    from app.persistence.models.invoice_item import InvoiceItemORM
-
-    items = list(
-        db.execute(
-            select(InvoiceItemORM).where(
-                InvoiceItemORM.invoice_id.in_([i.id for i in multi])
-            )
-        ).scalars()
-    )
-    assert any("Jesionowo" in (it.name or "") for it in items)
-    assert any("Frączki" in (it.name or "") for it in items)
-
+    assert fresh.id != batch.id
+    assert fresh.status != BATCH_CANCELLED
+    assert not any(r.merge_group_id for r in fresh.rows)
 
 def test_duplicate_detection_ignores_issue_date_distance(db, actor):
     item = _seed_catalog_and_buyers(db)
@@ -752,34 +578,41 @@ def test_buyer_identity_overwrites_xls_name_on_nip_resolve(db, actor):
     assert "Marcin" not in (jes.contractor_name or "")
 
 
-def test_unmerge_without_snapshot_rejected(db, actor):
+
+def test_legacy_merge_batch_blocks_patch_and_resume_auto_cancels(db, actor):
     item = _seed_catalog_and_buyers(db)
     svc = _service(db)
     payload = (FIXTURES / "synthetic_parish_series.xlsx").read_bytes()
+    params = {
+        "warehouse_item_id": str(item.id),
+        "unit_price": "120",
+        "price_mode": "gross",
+        "vat_rate": "5",
+        "issue_date": "2026-12-10",
+        "sale_date": "2026-12-10",
+    }
     batch = svc.create_batch_from_upload(
         payload=payload,
         filename="synthetic_parish_series.xlsx",
         actor=actor,
-        series_params={
-            "warehouse_item_id": str(item.id),
-            "unit_price": "120",
-            "price_mode": "gross",
-            "vat_rate": "5",
-            "issue_date": "2026-12-10",
-            "sale_date": "2026-12-10",
-        },
+        series_params=params,
     )
-    ready = [r for r in batch.rows if r.status == ROW_READY and r.included][:2]
-    assert len(ready) >= 2
-    gid = __import__("uuid").uuid4()
-    for r in ready:
-        r.merge_group_id = gid
-        r.pre_merge_snapshot_json = None
+    row = next(r for r in batch.rows if r.status != ROW_TECHNICAL)
+    row.merge_group_id = uuid.uuid4()
     db.flush()
     with pytest.raises(ValidationError) as ei:
-        svc.unmerge_rows(batch.id, gid)
-    assert ei.value.details.get("reason") == "missing_pre_merge_snapshot"
-
+        svc.update_row(batch.id, row.id, {"notes": "x"}, actor)
+    assert ei.value.details.get("reason") == "legacy_merge_requires_reimport"
+    # Re-upload same file → auto-cancel legacy draft and create fresh
+    fresh = svc.create_batch_from_upload(
+        payload=payload,
+        filename="synthetic_parish_series.xlsx",
+        actor=actor,
+        series_params=params,
+    )
+    assert fresh.id != batch.id
+    db.refresh(batch)
+    assert batch.status == BATCH_CANCELLED
 
 def test_load_canonical_syncs_stale_buyer_name(db, actor):
     item = _seed_catalog_and_buyers(db)

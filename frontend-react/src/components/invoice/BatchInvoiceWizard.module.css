@@ -183,10 +183,28 @@
 .table th,
 .table td {
   border-bottom: 1px solid #2a2f3a;
-  padding: 6px 8px;
+  padding: 4px 6px;
   text-align: left;
   white-space: nowrap;
   color: #e5e7eb;
+  vertical-align: middle;
+}
+
+.compactRow td {
+  height: 52px;
+  max-height: 64px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.compactRow .statusMsgs {
+  margin-top: 0;
+  max-height: 2.4em;
+  overflow: hidden;
+}
+
+.compactRow .cellHint {
+  display: none;
 }
 
 .table th {
@@ -202,8 +220,10 @@
 .table select {
   min-width: 72px;
   max-width: 160px;
-  padding: 4px 6px;
-  font-size: 0.8rem;
+  padding: 2px 5px;
+  font-size: 0.78rem;
+  height: 28px;
+  box-sizing: border-box;
 }
 
 .colNip {
@@ -288,10 +308,9 @@ thead .stickyCol3 {
   background: #12151b;
 }
 
-.stickyCol0 { left: 0; min-width: 36px; }
-.stickyCol1 { left: 36px; min-width: 40px; }
-.stickyCol2 { left: 76px; min-width: 110px; }
-.stickyCol3 { left: 186px; min-width: 160px; box-shadow: 4px 0 8px rgba(0,0,0,0.25); }
+.stickyCol1 { left: 0; min-width: 40px; }
+.stickyCol2 { left: 40px; min-width: 110px; }
+.stickyCol3 { left: 150px; min-width: 160px; box-shadow: 4px 0 8px rgba(0,0,0,0.25); }
 
 .colStatus {
   max-width: 220px;

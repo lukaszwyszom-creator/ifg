@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoiceBatchesApi } from '../../api/invoiceBatches';
-import { contractorsApi } from '../../api/contractors';
 import { warehouseItemsApi } from '../../api/warehouseItems';
 import { invoicesApi } from '../../api/invoices';
 import { formatAmountNeutral } from '../../utils/amountFormatting';
@@ -54,10 +53,6 @@ function errMessage(err) {
     return `Operacja nie powiodła się (HTTP ${code || '?'}).`;
   }
   return raw || 'Nieznany błąd';
-}
-
-function mergeConflictDetails(err) {
-  return err?.response?.data?.error?.details || null;
 }
 
 function formatQty(value) {
@@ -127,7 +122,6 @@ function rowRemountKey(row) {
     row.due_date || '',
     row.quantity ?? '',
     row.amount_paid ?? '',
-    row.merge_group_id || '',
     row.status,
     row.included ? '1' : '0',
     (row.validation_messages || []).length,
@@ -179,21 +173,10 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   const [sheets, setSheets] = useState([]);
   const [sheetName, setSheetName] = useState('');
   const [batch, setBatch] = useState(null);
-  const [selected, setSelected] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [statusFilter, setStatusFilter] = useState('active'); // active | all | ready | unresolved | excluded | no_invoice
-  const [mergeOpen, setMergeOpen] = useState(false);
-  const [mergeRows, setMergeRows] = useState([]);
-  const [mergeForm, setMergeForm] = useState({
-    nip: '',
-    contractor_name: '',
-    buyer_id: null,
-    payment_method: 'transfer',
-    due_date: todayISO(),
-  });
-  const [buyerLookup, setBuyerLookup] = useState({ status: 'idle', message: '' });
   const stateGenRef = useRef(0);
 
   const selectedItem = useMemo(
@@ -229,7 +212,6 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     setBatch(null);
     setError('');
     setInfo('');
-    setSelected(new Set());
     setItemId('');
     setUnit('');
     setUnitPrice('');
@@ -239,7 +221,6 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     setSheets([]);
     setSheetName('');
     setStatusFilter('active');
-    setMergeOpen(false);
     loadMeta().catch((e) => setError(errMessage(e)));
   }, [open, loadMeta]);
 
@@ -383,150 +364,9 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
     }
   }
 
-  async function lookupBuyerByNip(nipRaw) {
-    const nip = String(nipRaw || '').replace(/\D/g, '');
-    if (nip.length !== 10) {
-      setBuyerLookup({ status: 'idle', message: '' });
-      setMergeForm((f) => ({ ...f, buyer_id: null }));
-      return;
-    }
-    setBuyerLookup({ status: 'loading', message: 'Szukam kontrahenta w IFG…' });
-    try {
-      const c = await contractorsApi.getByNip(nip);
-      const id = c?.id || c?.contractor_id || null;
-      const name = c?.name || '';
-      setMergeForm((f) => ({
-        ...f,
-        nip,
-        buyer_id: id,
-        contractor_name: name || f.contractor_name,
-      }));
-      setBuyerLookup({
-        status: id ? 'ok' : 'missing',
-        message: id
-          ? `Kontrahent IFG: ${name}`
-          : 'Brak kontrahenta w IFG — dodaj ręcznie w kartotece, potem ponów NIP.',
-      });
-    } catch {
-      setMergeForm((f) => ({ ...f, buyer_id: null }));
-      setBuyerLookup({
-        status: 'missing',
-        message: 'Nie znaleziono kontrahenta — użyj ręcznego dodawania w kartotece IFG.',
-      });
-    }
-  }
-
-  function openMergeDialog() {
-    const ids = [...selected];
-    if (ids.length < 2) {
-      setError('Zaznacz co najmniej 2 rekordy sprzedaży do połączenia.');
-      return;
-    }
-    const rows = (batch?.rows || []).filter((r) => ids.includes(r.id));
-    setError('');
-    setMergeRows(rows);
-    // Integralność nabywcy: wybierz JEDEN rekord-źródło tożsamości (NIP+buyer),
-    // nigdy NIP z jednego wiersza i nazwę z drugiego.
-    const identityRow =
-      rows.find((r) => r.buyer_id && r.nip) ||
-      rows.find((r) => r.nip) ||
-      rows.find((r) => r.buyer_id) ||
-      null;
-    const paymentRow = rows.find((r) => r.payment_method) || rows[0];
-    const dueRow = rows.find((r) => r.due_date) || rows[0];
-    const nip = identityRow?.nip || '';
-    setMergeForm({
-      nip,
-      contractor_name: identityRow?.contractor_name || '',
-      buyer_id: identityRow?.buyer_id || null,
-      payment_method: paymentRow?.payment_method || 'transfer',
-      due_date: dueRow?.due_date || issueDate || todayISO(),
-    });
-    setBuyerLookup({ status: 'idle', message: '' });
-    setMergeOpen(true);
-    if (nip) {
-      lookupBuyerByNip(nip);
-    }
-  }
-
-  async function confirmMerge() {
-    setBusy(true);
-    setError('');
-    const gen = ++stateGenRef.current;
-    try {
-      const fresh = await invoiceBatchesApi.merge(
-        batch.id,
-        mergeRows.map((r) => r.id),
-        {
-          confirm: true,
-          nip: mergeForm.nip || null,
-          buyer_id: mergeForm.buyer_id || null,
-          // nazwa tylko jako podpowiedź — backend nadpisze z kontrahenta IFG gdy buyer_id/NIP znane
-          contractor_name: mergeForm.contractor_name || null,
-          payment_method: mergeForm.payment_method,
-          due_date: mergeForm.due_date || null,
-        }
-      );
-      setSelected(new Set());
-      setMergeOpen(false);
-      applyCanonicalBatchIfCurrent(fresh, gen);
-      const groupCount = fresh?.validation_summary?.plan?.merge_groups?.length || 0;
-      const inv = fresh?.validation_summary?.invoice_count;
-      setInfo(
-        `Połączono rekordy — wspólna faktura w planie (faktury: ${inv ?? '—'}, grup: ${groupCount}). ` +
-          'Użyj „Rozłącz”, aby cofnąć.'
-      );
-    } catch (e) {
-      setError(errMessage(e));
-      const details = mergeConflictDetails(e);
-      if (details?.reason === 'merge_conflict') {
-        setInfo('Uzgodnij NIP, płatność i termin, a następnie zatwierdź ponownie.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function tryMergeSelected() {
-    const ids = [...selected];
-    if (ids.length < 2) {
-      setError('Zaznacz co najmniej 2 rekordy sprzedaży do połączenia.');
-      return;
-    }
-    openMergeDialog();
-  }
-
-  async function unmergeGroup(groupId) {
-    setBusy(true);
-    setError('');
-    const gen = ++stateGenRef.current;
-    try {
-      const fresh = await invoiceBatchesApi.unmerge(batch.id, groupId);
-      applyCanonicalBatchIfCurrent(fresh, gen);
-      setInfo(
-        'Rozłączono grupę — przywrócono nabywcę, płatność i termin ze stanu sprzed połączenia.'
-      );
-    } catch (e) {
-      const details = e?.response?.data?.error?.details;
-      if (details?.reason === 'missing_pre_merge_snapshot') {
-        setError(
-          'Tej grupy nie można wiernie rozłączyć (brak zapisu sprzed połączenia). ' +
-            'Zaimportuj arkusz ponownie albo popraw pola ręcznie.'
-        );
-      } else {
-        setError(errMessage(e));
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function acknowledgeDuplicateGroup(row) {
-    const label = row.merge_group_id
-      ? 'całą wspólną fakturę (wszystkie pozycje grupy)'
-      : 'ten rekord';
+  async function acknowledgeDuplicate(row) {
     const ok = window.confirm(
-      `Wystawić ${label} mimo wykrytego podobieństwa do istniejącej faktury?\n\n` +
+      'Wystawić ten rekord mimo wykrytego podobieństwa do istniejącej faktury?\n\n' +
         'To świadoma decyzja — system nie zablokuje zapisu tej pozycji z powodu duplikatu.'
     );
     if (!ok) return;
@@ -537,6 +377,32 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
       setInfo('Zaakceptowano wystawienie mimo podobieństwa.');
     } catch (e) {
       setError(errMessage(e));
+    }
+  }
+
+  async function cancelCurrentSeries() {
+    if (!batch?.id) return;
+    const ok = window.confirm(
+      'Anulować bieżącą serię roboczą i wrócić do konfiguracji?\n\n' +
+        'Stan walidacji nie zostanie przywrócony. Możesz wczytać poprawiony arkusz od nowa.\n' +
+        'Zatwierdzone faktury (jeśli były) nie są zmieniane.'
+    );
+    if (!ok) return;
+    setBusy(true);
+    setError('');
+    try {
+      await invoiceBatchesApi.cancel(batch.id);
+      setBatch(null);
+      setStep(1);
+      setFile(null);
+      setSheets([]);
+      setSheetName('');
+      setInfo('Seria anulowana. Wczytaj poprawiony arkusz, aby rozpocząć nowy import.');
+      await loadMeta();
+    } catch (e) {
+      setError(errMessage(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -610,9 +476,6 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
   const dialogWidthClass =
     step === 2 ? styles.dialogWide : step === 3 ? styles.dialogSummary : styles.dialogCompact;
 
-  const mergePreviewQty = mergeRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
-  const mergePreviewGross = mergeRows.reduce((s, r) => s + Number(r.computed_gross || 0), 0);
-  const mergePreviewPaid = mergeRows.reduce((s, r) => s + Number(r.amount_paid || 0), 0);
 
   return (
     <div className={styles.backdrop} role="presentation" onClick={onClose}>
@@ -739,7 +602,12 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                     <div>
                       <strong>{h.public_id}</strong>
                       <div className={styles.historyMeta}>
-                        {h.status} · {h.filename} · faktur: {h.invoice_count || 0}
+                        {h.status === 'cancelled'
+                          ? 'anulowana (robocza)'
+                          : h.status === 'committed'
+                            ? 'zatwierdzona'
+                            : h.status}{' '}
+                        · {h.filename} · faktur: {h.invoice_count || 0}
                       </div>
                     </div>
                     <div className={styles.footerRight}>
@@ -776,6 +644,12 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
 
           {step === 2 && batch && (
             <>
+              {summary.requires_reimport && (
+                <div className={styles.error} role="alert">
+                  Ta seria zawiera historyczne połączenia rekordów. Anuluj serię i zaimportuj arkusz
+                  ponownie (1 wiersz XLS = 1 faktura).
+                </div>
+              )}
               <div className={styles.summaryBox}>
                 <button
                   type="button"
@@ -844,15 +718,14 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 </div>
               )}
               <div className={styles.subtitle}>
-                Plan faktur: {summary.invoice_count ?? '—'} faktur ·{' '}
-                {totals.line_count ?? counts.ready ?? '—'} pozycji
+                Plan: {summary.invoice_count ?? '—'} faktur (1 wiersz = 1 faktura = 1 pozycja)
+                {counts.technical ? ` · wiersze techniczne arkusza: ${counts.technical}` : ''}
               </div>
 
               <div className={styles.tableWrap}>
                 <table className={`${styles.table} ${styles.tableSticky}`}>
                   <thead>
                     <tr>
-                      <th className={styles.stickyCol0} />
                       <th className={styles.stickyCol1}>#</th>
                       <th className={styles.stickyCol2}>Miejscowość</th>
                       <th className={`${styles.colContractor} ${styles.stickyCol3}`}>Kontrahent</th>
@@ -880,31 +753,15 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                         row.excel_balance != null &&
                         rem != null &&
                         Math.abs(Number(row.excel_balance) - rem) > 0.05;
-                      const merged = Boolean(row.merge_group_id);
                       const verifiedBuyer = Boolean(row.buyer_id);
                       const msgs = (row.validation_messages || []).map(localizeValidationMessage);
                       return (
                         <tr
                           key={rowRemountKey(row)}
-                          className={`${!row.included ? styles.rowExcluded : ''} ${
+                          className={`${styles.compactRow} ${!row.included ? styles.rowExcluded : ''} ${
                             mismatch || balMismatch ? styles.rowMismatch : ''
-                          } ${merged ? styles.rowMerged : ''}`}
-                          data-merge-group={row.merge_group_id || undefined}
+                          }`}
                         >
-                          <td className={styles.stickyCol0}>
-                            {row.status !== 'skipped' && (
-                              <input
-                                type="checkbox"
-                                checked={selected.has(row.id)}
-                                onChange={(e) => {
-                                  const next = new Set(selected);
-                                  if (e.target.checked) next.add(row.id);
-                                  else next.delete(row.id);
-                                  setSelected(next);
-                                }}
-                              />
-                            )}
-                          </td>
                           <td className={styles.stickyCol1}>{row.source_row_number}</td>
                           <td className={styles.stickyCol2}>
                             <input
@@ -1018,18 +875,6 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                             <div className={styles.statusLabel}>
                               {STATUS_LABEL[row.status] || row.status}
                             </div>
-                            {merged && (
-                              <div className={styles.mergeBadge}>
-                                Wspólna faktura
-                                <button
-                                  type="button"
-                                  className={styles.rowAction}
-                                  onClick={() => unmergeGroup(row.merge_group_id)}
-                                >
-                                  Rozłącz
-                                </button>
-                              </div>
-                            )}
                             {msgs.length > 0 && (
                               <div className={styles.statusMsgs} title={msgs.join(' | ')}>
                                 {msgs.map((m) => (
@@ -1045,7 +890,7 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                               <button
                                 type="button"
                                 className={styles.rowAction}
-                                onClick={() => acknowledgeDuplicateGroup(row)}
+                                onClick={() => acknowledgeDuplicate(row)}
                               >
                                 Wystaw mimo podobieństwa
                               </button>
@@ -1158,8 +1003,8 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                   </strong>
                 </div>
                 <div className={styles.summaryItem}>
-                  Grupy połączeń
-                  <strong>{summary.plan?.merge_groups?.length ?? 0}</strong>
+                  Plan (1 wiersz = 1 FV)
+                  <strong>{summary.invoice_count ?? counts.ready ?? 0}</strong>
                 </div>
               </div>
             </>
@@ -1201,15 +1046,15 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                 <button
                   type="button"
                   className={styles.secondaryBtn}
-                  onClick={tryMergeSelected}
-                  disabled={busy}
+                  onClick={cancelCurrentSeries}
+                  disabled={busy || batch.status === 'committed'}
                 >
-                  Połącz zaznaczone
+                  Anuluj serię i nowy import
                 </button>
                 <button
                   type="button"
                   className={styles.primaryBtn}
-                  disabled={busy || unresolvedCount > 0 || !counts.ready}
+                  disabled={busy || unresolvedCount > 0 || !counts.ready || summary.requires_reimport}
                   onClick={goSummary}
                 >
                   Dalej — podsumowanie
@@ -1272,115 +1117,6 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
         </footer>
       </div>
 
-      {mergeOpen && (
-        <div className={styles.mergeBackdrop} role="presentation" onClick={() => setMergeOpen(false)}>
-          <div
-            className={styles.mergeDialog}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Uzgodnienie połączenia rekordów"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className={styles.title}>Uzgodnienie wspólnej faktury</h3>
-            <p className={styles.subtitle}>
-              Połączenie utworzy <strong>1 fakturę</strong> z <strong>{mergeRows.length} pozycjami</strong>{' '}
-              (dopiski miejscowości). NIP, nazwa i adres pochodzą z jednego kontrahenta IFG.
-            </p>
-            <ul className={styles.mergeList}>
-              {mergeRows.map((r) => (
-                <li key={r.id}>
-                  #{r.source_row_number} {r.locality || '—'} · źródło: {r.contractor_name || '—'} · NIP{' '}
-                  {r.nip || 'brak'} · {formatQty(r.quantity)} szt · {formatMoney(r.computed_gross)} ·{' '}
-                  {formatPaymentMethod(r.payment_method)} · {r.due_date || '—'}
-                </li>
-              ))}
-            </ul>
-            <div className={styles.grid}>
-              <label className={styles.field}>
-                <span>NIP nabywcy (wybór kontrahenta IFG)</span>
-                <input
-                  className={styles.nipInput}
-                  value={mergeForm.nip}
-                  maxLength={10}
-                  onChange={(e) => {
-                    const nip = e.target.value;
-                    setMergeForm((f) => ({ ...f, nip, buyer_id: null }));
-                  }}
-                  onBlur={(e) => lookupBuyerByNip(e.target.value)}
-                />
-              </label>
-              <label className={styles.field}>
-                <span>Nazwa z bazy IFG</span>
-                <input
-                  value={mergeForm.contractor_name}
-                  readOnly={Boolean(mergeForm.buyer_id)}
-                  title={
-                    mergeForm.buyer_id
-                      ? 'Nazwa pochodzi z kartoteki kontrahenta — nie edytuj niezależnie od NIP'
-                      : 'Uzupełni się po rozpoznaniu NIP w IFG'
-                  }
-                  onChange={(e) =>
-                    setMergeForm((f) => ({ ...f, contractor_name: e.target.value }))
-                  }
-                />
-              </label>
-              <label className={styles.field}>
-                <span>Forma płatności</span>
-                <select
-                  value={mergeForm.payment_method}
-                  onChange={(e) => setMergeForm((f) => ({ ...f, payment_method: e.target.value }))}
-                >
-                  <option value="cash">gotówka</option>
-                  <option value="transfer">przelew</option>
-                </select>
-              </label>
-              <label className={styles.field}>
-                <span>Termin płatności</span>
-                <input
-                  type="date"
-                  value={mergeForm.due_date}
-                  onChange={(e) => setMergeForm((f) => ({ ...f, due_date: e.target.value }))}
-                />
-              </label>
-            </div>
-            {buyerLookup.message && (
-              <div
-                className={
-                  buyerLookup.status === 'ok' ? styles.warn : styles.error
-                }
-                role="status"
-              >
-                {buyerLookup.message}
-              </div>
-            )}
-            <div className={styles.mergePreview}>
-              Podgląd: {mergeRows.length} poz. · ilość {formatQty(mergePreviewQty)} · brutto{' '}
-              {formatMoney(mergePreviewGross)} · wpłaty {formatMoney(mergePreviewPaid)} · pozostało{' '}
-              {formatMoney(mergePreviewGross - mergePreviewPaid)}
-              {mergeForm.buyer_id ? ` · buyer_id OK` : ''}
-            </div>
-            <div className={styles.footer}>
-              <button type="button" className={styles.cancelBtn} onClick={() => setMergeOpen(false)}>
-                Anuluj
-              </button>
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                disabled={
-                  busy ||
-                  !mergeForm.nip ||
-                  !mergeForm.due_date ||
-                  !mergeForm.payment_method ||
-                  buyerLookup.status === 'loading'
-                }
-                onClick={confirmMerge}
-              >
-                Zatwierdź połączenie
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
