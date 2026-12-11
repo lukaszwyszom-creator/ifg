@@ -34,6 +34,13 @@ class ValidationError(AppError):
     code = "validation_error"
 
 
+class GoneError(AppError):
+    """Funkcja usunięta / niedostępna (HTTP 410)."""
+
+    status_code = 410
+    code = "gone"
+
+
 class ExternalServiceError(AppError):
     status_code = 502
     code = "external_service_error"

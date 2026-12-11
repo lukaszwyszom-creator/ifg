@@ -14,14 +14,13 @@ from app.api.deps import (
     get_db_session,
     get_invoice_batch_import_service,
 )
-from app.core.exceptions import ValidationError
+from app.core.exceptions import GoneError, ValidationError
 from app.core.security import AuthenticatedUser
 from app.schemas.invoice_batch_import import (
     ColumnMapUpdate,
     ImportBatchListItem,
     ImportBatchResponse,
     ImportProfileResponse,
-    ImportRowResponse,
     MergeRowsRequest,
     RowPatchRequest,
     SeriesParams,
@@ -193,11 +192,9 @@ def merge_rows(
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     actor: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ImportBatchResponse:
-    resolution = None
-    if body.resolution is not None:
-        resolution = body.resolution.model_dump(exclude_unset=True)
-    batch = service.merge_rows(batch_id, body.row_ids, actor, resolution=resolution)
-    return service.build_batch_response(batch)
+    # Zachowane endpointy — zawsze 410 (kontrakt SIMPLIFICATION)
+    service.merge_rows(batch_id, body.row_ids, actor, resolution=None)
+    raise GoneError("merge_feature_removed")  # pragma: no cover
 
 
 @router.post("/{batch_id}/unmerge/{merge_group_id}", response_model=ImportBatchResponse)
@@ -207,9 +204,17 @@ def unmerge_rows(
     service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
     _: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ImportBatchResponse:
-    return service.build_batch_response(
-        service.unmerge_rows(batch_id, merge_group_id)
-    )
+    service.unmerge_rows(batch_id, merge_group_id)
+    raise GoneError("merge_feature_removed")  # pragma: no cover
+
+
+@router.post("/{batch_id}/cancel", response_model=ImportBatchResponse)
+def cancel_batch(
+    batch_id: UUID,
+    service: Annotated[BatchImportService, Depends(get_invoice_batch_import_service)],
+    _: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> ImportBatchResponse:
+    return service.build_batch_response(service.cancel_batch(batch_id))
 
 
 @router.post("/{batch_id}/commit", response_model=ImportBatchResponse)
