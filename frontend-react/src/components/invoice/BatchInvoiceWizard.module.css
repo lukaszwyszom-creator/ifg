@@ -199,8 +199,19 @@
 
 .compactRow .statusMsgs {
   margin-top: 0;
-  max-height: 2.4em;
+  max-height: 1.35em;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.compactRow .statusMsgLine {
+  display: inline;
+}
+
+.compactRow .statusMsgLine + .statusMsgLine::before {
+  content: ' · ';
 }
 
 .compactRow .cellHint {
@@ -238,14 +249,19 @@
 }
 
 .colContractor {
-  min-width: 12rem;
-  max-width: 18rem;
+  width: 11.5rem;
+  min-width: 11.5rem;
+  max-width: 11.5rem;
+  overflow: hidden;
 }
 
 .colContractor input {
-  min-width: 11rem !important;
-  max-width: 17rem !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cellHint {
@@ -260,30 +276,21 @@
 }
 
 .rowMismatch td {
-  background: rgba(255, 166, 87, 0.06);
+  background: #1f1c16;
 }
 
 .rowExcluded td {
-  opacity: 0.55;
+  /* bez opacity na całym wierszu — sticky musi zostać nieprzezroczyste */
+  color: #8b949e;
+}
+
+.rowExcluded td input,
+.rowExcluded td select {
+  opacity: 0.7;
 }
 
 .rowMerged td {
-  background: rgba(63, 185, 80, 0.05);
-}
-
-.rowMerged td.stickyCol0 {
-  box-shadow: inset 3px 0 0 #3fb950;
-}
-
-.mergeBadge {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-  font-size: 0.75rem;
-  font-weight: 650;
-  color: #3fb950;
+  background: #172019;
 }
 
 .tableSticky {
@@ -291,31 +298,77 @@
   border-spacing: 0;
 }
 
-.stickyCol0,
 .stickyCol1,
 .stickyCol2,
 .stickyCol3 {
   position: sticky;
-  background: #1a1d24;
+  background-color: #1a1d24;
+  background-clip: padding-box;
   z-index: 2;
 }
 
-thead .stickyCol0,
 thead .stickyCol1,
 thead .stickyCol2,
 thead .stickyCol3 {
-  z-index: 3;
-  background: #12151b;
+  z-index: 4;
+  background-color: #12151b;
 }
 
-.stickyCol1 { left: 0; min-width: 40px; }
-.stickyCol2 { left: 40px; min-width: 110px; }
-.stickyCol3 { left: 150px; min-width: 160px; box-shadow: 4px 0 8px rgba(0,0,0,0.25); }
+.stickyCol1 {
+  left: 0;
+  width: 2.5rem;
+  min-width: 2.5rem;
+  max-width: 2.5rem;
+}
+
+.stickyCol2 {
+  left: 2.5rem;
+  width: 6.75rem;
+  min-width: 6.75rem;
+  max-width: 6.75rem;
+  overflow: hidden;
+}
+
+.stickyCol2 input {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stickyCol3 {
+  left: 9.25rem;
+  width: 11.5rem;
+  min-width: 11.5rem;
+  max-width: 11.5rem;
+  overflow: hidden;
+  box-shadow: 6px 0 10px rgba(0, 0, 0, 0.45);
+}
+
+/* Wymuszenie nieprzezroczystego tła sticky także przy stanach wiersza */
+.compactRow .stickyCol1,
+.compactRow .stickyCol2,
+.compactRow .stickyCol3,
+.rowMismatch .stickyCol1,
+.rowMismatch .stickyCol2,
+.rowMismatch .stickyCol3,
+.rowExcluded .stickyCol1,
+.rowExcluded .stickyCol2,
+.rowExcluded .stickyCol3 {
+  background-color: #1a1d24;
+}
+
+.rowMismatch .stickyCol1,
+.rowMismatch .stickyCol2,
+.rowMismatch .stickyCol3 {
+  background-color: #1f1c16;
+}
 
 .colStatus {
   max-width: 220px;
   white-space: normal;
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 .colActions {
@@ -341,11 +394,21 @@ thead .stickyCol3 {
   margin-top: 2px;
 }
 
+.buyerLocked {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .buyerLocked strong {
   display: block;
   font-size: 0.85rem;
   color: #f3f4f6;
   line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .seriesHeader {

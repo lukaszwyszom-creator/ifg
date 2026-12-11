@@ -871,12 +871,19 @@ export default function BatchInvoiceWizard({ open, onClose, onCommitted }) {
                               }
                             />
                           </td>
-                          <td className={`${STATUS_CLASS[row.status] || ''} ${styles.colStatus}`}>
+                          <td
+                            className={`${STATUS_CLASS[row.status] || ''} ${styles.colStatus}`}
+                            title={
+                              msgs.length
+                                ? [`${STATUS_LABEL[row.status] || row.status}`, ...msgs].join('\n')
+                                : STATUS_LABEL[row.status] || row.status
+                            }
+                          >
                             <div className={styles.statusLabel}>
                               {STATUS_LABEL[row.status] || row.status}
                             </div>
                             {msgs.length > 0 && (
-                              <div className={styles.statusMsgs} title={msgs.join(' | ')}>
+                              <div className={styles.statusMsgs} title={msgs.join('\n')}>
                                 {msgs.map((m) => (
                                   <div key={m} className={styles.statusMsgLine}>
                                     {m}
