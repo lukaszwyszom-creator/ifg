@@ -27,18 +27,26 @@ Asset: `docs/reports/assets/gwo-ifg-batch-invoice-import-0001-final-ux/01-valida
 
 `pytest tests/unit` → **1721 passed**; `npm run build` OK. Bez SKIP_TESTS / On-Demand.
 
-## FINAL_REPO_SHA / FINAL_RUNTIME_SHA / PRODUCTION_HEALTH
+## FINAL_REPO_SHA
 
-_(uzupełnione po deploy)_
+`d3394bd` (merge PR #52 → production)
+
+## FINAL_RUNTIME_SHA
+
+`d3394bd` na DS723+ (`bash scripts/deploy-ds723.sh`, bez SKIP_TESTS)
+
+## PRODUCTION_HEALTH
+
+DS723+ `/health`: `status=ok`, `environment=production`.
 
 ## VERDICT
 
-**READY_FOR_DEPLOY** — UX PASS.  
+**DEPLOYED_TO_DS723.** UX PASS, deploy OK.  
 **PRODUCTION_VERIFIED** — po akceptacji użytkownika.
 
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
