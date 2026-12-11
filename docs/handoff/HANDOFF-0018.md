@@ -7,7 +7,7 @@ parent_handoff: null
 project_id: GUARDIAN
 workflow: GWO-GUARDIAN-0083
 workflow_type: IMPLEMENTATION
-status: PRODUCTION_VERIFIED
+status: SUCCESS
 created_at: 2026-07-20T18:58:54Z
 artifact_format_version: 1
 handoff_generator: guardian
@@ -37,7 +37,7 @@ Data:
 
 ## Wynik workflow
 
-PRODUCTION_VERIFIED
+IMPLEMENTED
 
 ## Streszczenie
 

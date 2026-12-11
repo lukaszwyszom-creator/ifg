@@ -72,14 +72,20 @@ Brak zmian historycznych FV; brak testowych zapisów na prod; KSeF=0.
 
 DS723+ `/health`: `status=ok`, `environment=production`, REGON configured.
 
+## USER_ACCEPTANCE
+
+2026-12-11 — produkcyjna weryfikacja kontraktu `1 wiersz = 1 FV = 1 pozycja`, liczników, identyfikacji kontrahentów, pomijania wierszy technicznych i duplikatów: **PASS** (runtime `d3394bd`, po FINAL-UX).
+
+**Pozostaje:** pełne wystawienie rzeczywistej nowej serii FV na produkcji — do potwierdzenia podczas normalnej pracy użytkownika.
+
 ## VERDICT
 
-**DEPLOYED_TO_DS723.** E2E + suite PASS, deploy OK.  
-**PRODUCTION_VERIFIED** — dopiero po akceptacji użytkownika.
+**PRODUCTION_VERIFIED** (zakres SIMPLIFICATION + potwierdzony import/walidacja na prod).  
+Runtime aplikacji: `d3394bd`.
 
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
 - [ ] READY_FOR_DEPLOY
-- [x] DEPLOYED_TO_DS723
-- [ ] PRODUCTION_VERIFIED
+- [ ] DEPLOYED_TO_DS723
+- [x] PRODUCTION_VERIFIED
