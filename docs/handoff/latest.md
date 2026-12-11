@@ -1,52 +1,56 @@
 ---
 kind: handoff
 handoff_schema: 1
-handoff_id: HANDOFF-0018
-previous_handoff: HANDOFF-0017
+handoff_id: HANDOFF-0019
+previous_handoff: HANDOFF-0018
 parent_handoff: null
-project_id: GUARDIAN
-workflow: GWO-GUARDIAN-0083
+project_id: IFG
+workflow: GWO-IFG-BATCH-INVOICE-IMPORT-0001
 workflow_type: IMPLEMENTATION
-status: PRODUCTION_VERIFIED
-created_at: 2026-07-20T18:58:54Z
+status: SUCCESS
+created_at: 2026-12-11T00:40:00Z
 artifact_format_version: 1
 handoff_generator: guardian
 source_reports:
-  - docs/reports/2026-07-20_GWO-GUARDIAN-0083_IMAGE_REBUILD_HARD_GATE.md
+  - docs/reports/2026-12-10_GWO-IFG-BATCH-INVOICE-IMPORT-0001.md
+  - docs/reports/2026-12-11_GWO-IFG-BATCH-INVOICE-IMPORT-0001-SIMPLIFICATION.md
+  - docs/reports/2026-12-11_GWO-IFG-BATCH-INVOICE-IMPORT-0001-FINAL-UX.md
 generated_artifacts:
-  - docs/handoff/HANDOFF-0018.md
+  - docs/handoff/HANDOFF-0019.md
   - docs/handoff/latest.md
 ---
 
-# HANDOFF-0018
+# HANDOFF-0019
 
 Projekt:
-GUARDIAN
+IFG
 
 Workflow:
-GWO-GUARDIAN-0083
+GWO-IFG-BATCH-INVOICE-IMPORT-0001
 
 Typ:
 IMPLEMENTATION
 
 Status:
-PRODUCTION_VERIFIED
+SUCCESS
 
 Data:
-2026-07-20 18:58 UTC
+2026-12-11 00:40 UTC
 
 ## Wynik workflow
 
-PRODUCTION_VERIFIED
+IMPLEMENTED
 
 ## Streszczenie
 
-- Hard gate wymusił `docker build` api/worker (brak labelu w starym obrazie) — **nie SKIP**
-- Deploy LIVE: `2026-07-20T184908Z_ifg_deploy_run` SUCCESS (~8m30s)
-- Label `ifg.git.commit=9b4d187ef83cd54f9a433d238c9d43c35198699c` == remote HEAD
-- Image Id `sha256:eab0e1d3c376…` api=worker
-- Health: api healthy, db healthy, worker running; `/health` production OK
-- Push: `origin/production` `a25526e..9b4d187` (+ docs verify commit)
+- Zamknięto łańcuch batch import: feature → HOTFIX-01..04 → SIMPLIFICATION → FINAL-UX
+- Kontrakt końcowy: **1 wiersz XLS = 1 kontrahent = 1 faktura = 1 pozycja**
+- Merge/unmerge wyłączone (API 410); cancel + reimport; sticky ellipsis UX
+- Runtime aplikacji: **`d3394bd`**
+- Docs PR #53 (FINAL-UX DEPLOYED markers) zmergowany → tip docs przed closeout
+- Produkcyjna weryfikacja UI/importu/walidacji/zabezpieczeń: **PASS**
+- **Pozostaje:** pełne wystawienie rzeczywistej nowej serii FV na produkcji — podczas normalnej pracy użytkownika
+- Bez zmian kodu / bez redeploy w tym handoffie (tylko dokumentacja + journal)
 
 ## Co wymaga decyzji ChatGPT
 
@@ -54,16 +58,24 @@ Brak decyzji wymagających oceny ChatGPT.
 
 ## Źródła
 
-### docs/reports/2026-07-20_GWO-GUARDIAN-0083_IMAGE_REBUILD_HARD_GATE.md
+### docs/reports/2026-12-10_GWO-IFG-BATCH-INVOICE-IMPORT-0001.md
 
-STATUS: PRODUCTION_VERIFIED — dowody z DS723+ (build EXECUTED, label match, health).
+Raport nadrzędny — CLOSEOUT 2026-12-11, RELEASE STATE PRODUCTION_VERIFIED (UI/import/walidacja).
+
+### docs/reports/2026-12-11_GWO-IFG-BATCH-INVOICE-IMPORT-0001-SIMPLIFICATION.md
+
+PRODUCTION_VERIFIED — usunięcie merge; 1:1 commit.
+
+### docs/reports/2026-12-11_GWO-IFG-BATCH-INVOICE-IMPORT-0001-FINAL-UX.md
+
+PRODUCTION_VERIFIED — sticky contractor ellipsis / opaque cols.
 
 ## Następny oczekiwany krok
 
-Brak.
+Potwierdzenie operatorskie pełnego wystawienia rzeczywistej nowej serii na produkcji (poza zakresem zamknięcia UI). Brak kolejnego GWO w tej sesji.
 
 ----------------------------------------
 
 END OF HANDOFF
 
-HANDOFF-0018
+HANDOFF-0019

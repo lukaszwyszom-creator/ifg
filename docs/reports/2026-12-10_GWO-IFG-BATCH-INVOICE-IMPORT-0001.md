@@ -6,8 +6,8 @@
 ## STATUS
 
 ```
-STATUS: READY_FOR_USER_ACCEPTANCE (po deploy)
-VERDICT: SUCCESS_TECHNICAL
+STATUS: PRODUCTION_VERIFIED (UI/import/walidacja; pełna seria robocza — pending user ops)
+VERDICT: PRODUCTION_VERIFIED
 XLS_SUPPORTED: true (xlrd + magic OLE)
 XLSX_SUPPORTED: true (openpyxl + magic ZIP)
 USER_FILE_PROFILE: default „Parafie / tabela faktur” (aliasy PL + fallback liter)
@@ -19,7 +19,7 @@ CONTRACTOR_LOOKUP: local NIP → REGON (kontrolowane) → needs_input
 MANUAL_CONTRACTOR: true (istniejący POST /contractors + edycja wiersza)
 PAYMENT_IMPORT: amount_paid → PaymentService.record_invoice_initial_payment (gotówka)
 DUE_DATE_MAPPING: 7/14/30 dni, fv-gotówka, data, wg umowy→needs_input
-ROW_MERGING: świadome POST /merge (ten sam NIP + ujednolicone płatności)
+ROW_MERGING: false (SIMPLIFICATION — merge API 410; 1 wiersz = 1 FV)
 DUPLICATE_PROTECTION: SHA-256 pliku (idempotent commit); podobieństwo→potential_duplicate
 ATOMIC_BATCH_CREATION: commit w jednej transakcji sesji; FOR UPDATE; rollback status failed
 NUMBERING_INTEGRITY: InvoiceService._allocate_number_local
@@ -32,8 +32,8 @@ TEST_RESULTS: 1689 PASS ×2; batch unit 16 PASS; scale 1/50/100/500 classify OK
 FULL_SUITE_FAILED: 0
 SKIP_TESTS_REQUIRED: false
 ACCOUNTING_DATA_UNCHANGED: true (brak importu na produkcyjną bazę w testach)
-FINAL_REPO_SHA: 74f726e
-FINAL_RUNTIME_SHA: 74f726e
+FINAL_REPO_SHA: d3394bd (app); docs tip po closeout PR
+FINAL_RUNTIME_SHA: d3394bd
 PRODUCTION_HEALTH: ok
 KNOWN_ISSUES: screenshots etapów z preview HTML zgodnego z BatchInvoiceWizard; brak create na prod w testach GWO
 ```
@@ -100,12 +100,46 @@ Zestawienie PDF: istniejący generator + pole „Identyfikator serii” (`series
 
 - [ ] LOCAL_REVIEW_REQUIRED
 - [ ] READY_FOR_DEPLOY
-- [x] DEPLOYED_TO_DS723
-- [ ] PRODUCTION_VERIFIED
+- [ ] DEPLOYED_TO_DS723
+- [x] PRODUCTION_VERIFIED
 
-**Dowód deploy:** PR #36 → `74f726e`; `deploy-ds723.sh` bez SKIP_TESTS (1689 PASS); alembic `t0u1v2w3x4y5`; `/health` ok.
+**Dowód deploy (feature):** PR #36 → `74f726e`.  
+**Runtime zamknięcia:** `d3394bd` (SIMPLIFICATION + FINAL-UX).  
+**Uwaga:** pełne wystawienie rzeczywistej nowej serii na prod — do potwierdzenia w normalnej pracy.
 
-**Uwaga:** `PRODUCTION_VERIFIED` dopiero po akceptacji użytkownika (GWO §17).
+---
+
+## CLOSEOUT 2026-12-11
+
+**STATUS:** PRODUCTION_VERIFIED (UI / import / walidacja / zabezpieczenia)  
+**RUNTIME:** `d3394bd`
+
+### Łańcuch GWO
+
+| Etap | SHA / wynik |
+|---|---|
+| 0001 feature | `74f726e` |
+| HOTFIX-01..04 | → `72d5fac` / `2d2c343` |
+| SIMPLIFICATION | `b9ad2a4` — usunięcie merge; 1 wiersz = 1 FV |
+| FINAL-UX | `d3394bd` — sticky ellipsis / opaque cols |
+| Docs FINAL-UX DEPLOYED | PR #53 → `58f0141` |
+
+### Kontrakt końcowy
+
+`1 wiersz XLS = 1 kontrahent = 1 faktura = 1 pozycja`.  
+Merge/unmerge wyłączone (API 410). Anulowanie serii + reimport.  
+Nabywca z kartoteki IFG. Duplikaty + świadome pomijanie. Bez seryjnego KSeF.
+
+### Co potwierdzono na produkcji
+
+- Interfejs walidacji (FINAL-UX)
+- Import XLS, liczniki, wiersze techniczne poza sprzedażą
+- Identyfikacja kontrahentów, wykrywanie duplikatów
+- Zabezpieczenia procesu walidacji
+
+### Co pozostaje
+
+Pełne wystawienie **rzeczywistej nowej serii** faktur na produkcji — do potwierdzenia podczas normalnej pracy użytkownika (nie blokuje PRODUCTION_VERIFIED zakresu UI/import/walidacja).
 
 ## Decyzje dla ChatGPT
 

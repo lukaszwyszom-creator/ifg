@@ -39,14 +39,20 @@ Asset: `docs/reports/assets/gwo-ifg-batch-invoice-import-0001-final-ux/01-valida
 
 DS723+ `/health`: `status=ok`, `environment=production`.
 
+## USER_ACCEPTANCE
+
+2026-12-11 — weryfikacja produkcyjna UI/importu/walidacji/zabezpieczeń na runtime `d3394bd`: **PASS**.
+
+**Pozostaje:** pełne wystawienie rzeczywistej nowej serii FV na produkcji — do potwierdzenia podczas normalnej pracy użytkownika (poza zakresem zamknięcia UI).
+
 ## VERDICT
 
-**DEPLOYED_TO_DS723.** UX PASS, deploy OK.  
-**PRODUCTION_VERIFIED** — po akceptacji użytkownika.
+**PRODUCTION_VERIFIED** (zakres FINAL-UX: prezentacja tabeli + potwierdzony import/walidacja na prod).  
+Runtime aplikacji: `d3394bd`.
 
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
 - [ ] READY_FOR_DEPLOY
-- [x] DEPLOYED_TO_DS723
-- [ ] PRODUCTION_VERIFIED
+- [ ] DEPLOYED_TO_DS723
+- [x] PRODUCTION_VERIFIED
