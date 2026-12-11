@@ -62,24 +62,24 @@ Brak zmian historycznych FV; brak testowych zapisów na prod; KSeF=0.
 
 ## FINAL_REPO_SHA
 
-_(po merge PR)_
+`b9ad2a41dafd42c511824f1d54a462f3df200f85` (merge PR #50 → production)
 
 ## FINAL_RUNTIME_SHA
 
-_(po deploy)_
+`b9ad2a4` na DS723+ (`bash scripts/deploy-ds723.sh`, bez SKIP_TESTS).
 
 ## PRODUCTION_HEALTH
 
-_(po deploy)_
+DS723+ `/health`: `status=ok`, `environment=production`, REGON configured.
 
 ## VERDICT
 
-**READY_FOR_DEPLOY** — E2E + suite PASS.  
+**DEPLOYED_TO_DS723.** E2E + suite PASS, deploy OK.  
 **PRODUCTION_VERIFIED** — dopiero po akceptacji użytkownika.
 
 ## RELEASE STATE
 
 - [ ] LOCAL_REVIEW_REQUIRED
-- [x] READY_FOR_DEPLOY
-- [ ] DEPLOYED_TO_DS723
+- [ ] READY_FOR_DEPLOY
+- [x] DEPLOYED_TO_DS723
 - [ ] PRODUCTION_VERIFIED
