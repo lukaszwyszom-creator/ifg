@@ -74,6 +74,7 @@ def send_email(
     subject: str,
     body_text: str,
     message_id: str | None = None,
+    body_html: str | None = None,
 ) -> str:
     """Wysyła wiadomość i zwraca Message-ID. Nie loguje treści ani sekretów."""
     recipients = [to_addrs] if isinstance(to_addrs, str) else list(to_addrs)
@@ -95,6 +96,8 @@ def send_email(
     message["To"] = ", ".join(recipients)
     message["Message-ID"] = message_id
     message.set_content(body_text)
+    if isinstance(body_html, str) and body_html.strip():
+        message.add_alternative(body_html, subtype="html")
 
     try:
         with smtplib.SMTP(config.host, config.port, timeout=30) as smtp:
