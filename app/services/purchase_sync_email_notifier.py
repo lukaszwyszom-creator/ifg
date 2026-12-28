@@ -1,8 +1,8 @@
 """E-mail podsumowujący sesję synchronizacji zakupów KSeF."""
 from __future__ import annotations
 
+import html
 import logging
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -17,13 +17,24 @@ from app.core.config import settings
 from app.domain.enums import KSeFOperationType, KSeFSeverity
 from app.integrations.email.smtp_client import SmtpConfig, SmtpSendError, send_email
 from app.persistence.models.invoice import InvoiceORM
-from app.persistence.models.invoice_item import InvoiceItemORM
 from app.persistence.models.purchase_sync_notification import PurchaseSyncNotificationORM
 from app.persistence.repositories.purchase_sync_notification_repository import (
     PurchaseSyncNotificationRepository,
 )
 from app.services.ksef_purchase_sync_audit import PurchaseSyncAudit
 from app.services.ksef_transmission_journal_service import KSeFTransmissionJournalService
+from app.services.purchase_email_payment_fields import (
+    PurchasePaymentFields,
+    build_payment_fields,
+    format_copy_amount,
+    format_display_date,
+    summarize_items,
+)
+from app.services.purchase_email_payment_render import (
+    render_invoices_html,
+    render_invoices_plain,
+    wrap_email_html,
+)
 from app.services.purchase_notification_pool import load_purchase_notification_pool
 from app.services.purchase_sync_notify_config import (
     infer_session_slot_label,
@@ -46,20 +57,6 @@ BACKFILL_IDEMPOTENCY_KEY = "missed-since-2026-09-01T14:00-to-2026-09-12T08:00"
 BACKFILL_EMAIL_SUBJECT = (
     "Zaległe powiadomienie — faktury zakupowe pobrane od 01.09.2026"
 )
-
-
-_ITEM_TITLE_MAX_LEN = 80
-
-
-@dataclass(frozen=True)
-class InvoiceEmailLine:
-    counterparty: str
-    number: str
-    issue_date: str
-    gross_total: str
-    gross_decimal: Decimal
-    item_title: str = ""
-    extra_item_count: int = 0
 
 
 class PurchaseSyncEmailNotifier:
@@ -285,6 +282,7 @@ class PurchaseSyncEmailNotifier:
 
         invoice_lines = self._load_invoice_lines(row.new_invoice_ids)
         body = self._render_body(row, invoice_lines)
+        body_html = self._render_html(row, invoice_lines)
         subject = (
             BACKFILL_EMAIL_SUBJECT
             if row.correlation_id == BACKFILL_CORRELATION_ID
@@ -301,6 +299,7 @@ class PurchaseSyncEmailNotifier:
                 to_addrs=recipients,
                 subject=subject,
                 body_text=body,
+                body_html=body_html,
                 message_id=row.smtp_message_id,
             )
         except SmtpSendError as exc:
@@ -355,7 +354,7 @@ class PurchaseSyncEmailNotifier:
                 continue
         return total.quantize(Decimal("0.01"))
 
-    def _load_invoice_lines(self, raw_ids: list) -> list[InvoiceEmailLine]:
+    def _load_invoice_lines(self, raw_ids: list) -> list[PurchasePaymentFields]:
         if not raw_ids:
             return []
 
@@ -376,28 +375,37 @@ class PurchaseSyncEmailNotifier:
             ).scalars()
         )
         by_id = {inv.id: inv for inv in invoices}
-        lines: list[InvoiceEmailLine] = []
+        lines: list[PurchasePaymentFields] = []
         for inv_id in ids:
             inv = by_id.get(inv_id)
             if inv is None:
                 continue
             if (inv.direction or "").lower() != "purchase":
                 continue
-            seller = inv.seller_snapshot_json if isinstance(inv.seller_snapshot_json, dict) else {}
-            totals = inv.totals_json if isinstance(inv.totals_json, dict) else {}
-            gross = Decimal(str(totals.get("total_gross", 0)))
-            item_title, extra_count = self._summarize_item_titles(inv.items or [])
-            lines.append(
-                InvoiceEmailLine(
-                    counterparty=str(seller.get("name") or "—"),
-                    number=str(inv.number_local or "—"),
-                    issue_date=self._format_issue_date(inv.issue_date),
-                    gross_total=self._format_money(gross, inv.currency or "PLN"),
-                    gross_decimal=gross,
-                    item_title=item_title,
-                    extra_item_count=extra_count,
+            try:
+                lines.append(build_payment_fields(self.session, inv))
+            except Exception:
+                logger.warning(
+                    "purchase email payment fields failed invoice_id=%s",
+                    inv_id,
+                    exc_info=True,
                 )
-            )
+                seller = inv.seller_snapshot_json if isinstance(inv.seller_snapshot_json, dict) else {}
+                totals = inv.totals_json if isinstance(inv.totals_json, dict) else {}
+                lines.append(
+                    PurchasePaymentFields(
+                        seller_name=str(seller.get("name") or "—"),
+                        invoice_number=str(inv.number_local or "—"),
+                        sale_date=format_display_date(inv.sale_date or inv.issue_date) or "—",
+                        item_summary=summarize_items(list(inv.items or [])),
+                        gross_copy=format_copy_amount(totals.get("total_gross", 0)),
+                        currency=str(inv.currency or "PLN"),
+                        due_terms=(),
+                        accounts=(),
+                        ksef_number=(inv.ksef_reference_number or "").strip(),
+                        xml_status="error",
+                    )
+                )
         return lines
 
     @staticmethod
@@ -408,36 +416,6 @@ class PurchaseSyncEmailNotifier:
             return f"{value} {currency}"
         formatted = f"{amount:,.2f}".replace(",", " ").replace(".", ",")
         return f"{formatted} {currency}"
-
-    @staticmethod
-    def _format_issue_date(value: object) -> str:
-        if value is None:
-            return "—"
-        try:
-            return value.strftime("%d.%m.%Y")
-        except Exception:
-            return "—"
-
-    @staticmethod
-    def _summarize_item_titles(items: list[InvoiceItemORM]) -> tuple[str, int]:
-        ordered = sorted(items, key=lambda item: (item.sort_order or 0, str(item.id)))
-        if not ordered:
-            return "", 0
-        first = str(ordered[0].name or "").strip()
-        if len(first) > _ITEM_TITLE_MAX_LEN:
-            first = first[: _ITEM_TITLE_MAX_LEN - 1].rstrip() + "…"
-        extra = max(len(ordered) - 1, 0)
-        return first, extra
-
-    @staticmethod
-    def _format_invoice_bullet(line: InvoiceEmailLine) -> str:
-        base = f"* {line.counterparty} | {line.number} | {line.issue_date} | {line.gross_total}"
-        suffix = ""
-        if line.item_title:
-            suffix = f" – {line.item_title}"
-        if line.extra_item_count > 0:
-            suffix += f" (+ {line.extra_item_count} poz.)"
-        return base + suffix
 
     @staticmethod
     def _as_warsaw(value: datetime | None) -> datetime | None:
@@ -467,18 +445,17 @@ class PurchaseSyncEmailNotifier:
             return "Masz nowe zakupki na fakturę!"
         return f"Masz {invoice_count} nowe zakupki na fakturę!"
 
-    def _render_body(
+    def _greeting_and_footer(
         self,
         row: PurchaseSyncNotificationORM,
-        invoice_lines: list[InvoiceEmailLine],
-    ) -> str:
+        invoice_lines: list[PurchasePaymentFields],
+    ) -> tuple[str, str, str]:
         started_local = self._as_warsaw(row.started_at)
         finished_local = self._as_warsaw(row.finished_at)
         started = started_local.strftime("%d.%m.%Y %H:%M") if started_local else "—"
         finished = finished_local.strftime("%d.%m.%Y %H:%M") if finished_local else "—"
         hour_label = self._session_hour_label(row.finished_at)
-        bullets = [self._format_invoice_bullet(line) for line in invoice_lines]
-        invoice_list = "\n".join(bullets) if bullets else "(brak pozycji)"
+        invoice_list = render_invoices_plain(invoice_lines)
         total_line = self._format_money(row.gross_sum, "PLN")
         if row.correlation_id == BACKFILL_CORRELATION_ID:
             greeting = (
@@ -513,7 +490,38 @@ class PurchaseSyncEmailNotifier:
             f"Suma brutto: {total_line}\n\n"
             "Szczegóły znajdują się w Monitorze KSeF.\n"
         )
+        return greeting, technical, invoice_list
+
+    def _render_body(
+        self,
+        row: PurchaseSyncNotificationORM,
+        invoice_lines: list[PurchasePaymentFields],
+    ) -> str:
+        greeting, technical, _invoice_list = self._greeting_and_footer(row, invoice_lines)
         return f"{greeting}\n{technical}"
+
+    def _render_html(
+        self,
+        row: PurchaseSyncNotificationORM,
+        invoice_lines: list[PurchasePaymentFields],
+    ) -> str:
+        greeting, technical, invoice_list = self._greeting_and_footer(row, invoice_lines)
+        intro = greeting[: greeting.rfind(invoice_list)] if invoice_list in greeting else greeting
+        greeting_html = (
+            '<div style="font-size:14px;line-height:1.4;margin:0 0 16px 0;">'
+            + "<br/>".join(html.escape(intro).split("\n"))
+            + "</div>"
+        )
+        footer_html = (
+            '<div style="font-size:13px;line-height:1.4;color:#333333;">'
+            + "<br/>".join(html.escape(technical).split("\n"))
+            + "</div>"
+        )
+        return wrap_email_html(
+            greeting_html=greeting_html,
+            invoices_html=render_invoices_html(invoice_lines),
+            footer_html=footer_html,
+        )
 
     def _log_failure(
         self,

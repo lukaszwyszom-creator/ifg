@@ -677,11 +677,15 @@ def test_one_new_invoice_renders_informal_mail(mock_send, mock_settings, db_sess
     assert "Masz 1 nowe zakupki" not in body
     assert "Oto one!" in body
     assert (
-        "* Alsendo spółka z ograniczoną odpowiedzialnością | 38485/8/AP/2026 | "
-        "17.08.2026 | 17,49 PLN – Przesyłka kurierska"
+        "Alsendo spółka z ograniczoną odpowiedzialnością | 38485/8/AP/2026 | "
+        "17.08.2026 | Przesyłka kurierska"
     ) in body
-    separator_at = body.index("---")
-    list_at = body.index("* Alsendo")
+    assert "Kwota do zapłaty (skopiuj paluszkiem)" in body
+    assert "\n17,49\n" in body
+    assert "Nr faktury KSeF do przelewu (skopiuj paluszkiem)" in body
+    assert "KSEF-38485/8/AP/2026" in body
+    separator_at = body.index("\n---\n")
+    list_at = body.index("Alsendo")
     assert list_at < separator_at
     assert "Typ sesji: automatyczna" in body[separator_at:]
     assert "Sesja: 14:00" in body[separator_at:]
@@ -724,14 +728,17 @@ def test_several_new_invoices_listed_with_sum(mock_send, mock_settings, db_sessi
     body = _send_body(mock_send)
     assert "Masz 3 nowe zakupki na fakturę!" in body
     assert "o godzinie 08:00" in body
-    assert "* Dostawca A | FV/A/2026 | 17.08.2026 | 10,00 PLN – Pozycja A" in body
-    assert "* Dostawca B | FV/B/2026 | 16.08.2026 | 20,50 PLN – Pozycja B1 (+ 2 poz.)" in body
-    assert "* Dostawca C | FV/C/2026 | 15.08.2026 | 5,00 PLN – Pozycja C" in body
+    assert "Dostawca A | FV/A/2026 | 17.08.2026 | Pozycja A" in body
+    assert "Dostawca B | FV/B/2026 | 16.08.2026 | Pozycja B1 (+ 2 poz.)" in body
+    assert "Dostawca C | FV/C/2026 | 15.08.2026 | Pozycja C" in body
     assert "Pozycja B2" not in body
-    separator_at = body.index("---")
-    assert body.index("* Dostawca A") < separator_at
-    assert body.index("* Dostawca B") < separator_at
-    assert body.index("* Dostawca C") < separator_at
+    assert "\n10,00\n" in body
+    assert "\n20,50\n" in body
+    assert "\n5,00\n" in body
+    separator_at = body.index("\n---\n")
+    assert body.index("Dostawca A |") < separator_at
+    assert body.index("Dostawca B |") < separator_at
+    assert body.index("Dostawca C |") < separator_at
     technical = body[separator_at:]
     assert "Sesja: 08:00" in technical
     assert "Liczba nowych faktur: 3" in technical
@@ -752,7 +759,7 @@ def test_session_hour_fourteen(mock_send, mock_settings, db_session: Session) ->
     _enqueue_and_send(db_session, invoice_ids=[inv_id], finished_at=finished)
     body = _send_body(mock_send)
     assert "o godzinie 14:00" in body
-    assert "Sesja: 14:00" in body[body.index("---"):]
+    assert "Sesja: 14:00" in body[body.index("\n---\n"):]
 
 
 @patch("app.services.purchase_sync_email_notifier.settings", new_callable=lambda: _settings_mock())
@@ -769,5 +776,6 @@ def test_invoice_without_item_title_omits_dash(mock_send, mock_settings, db_sess
     finished = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
     _enqueue_and_send(db_session, invoice_ids=[inv_id], finished_at=finished)
     body = _send_body(mock_send)
-    assert "* Bez pozycji | FV/NOTITLE/2026 | 17.08.2026 | 9,99 PLN" in body
-    assert " – " not in body.split("---", 1)[0]
+    assert "Bez pozycji | FV/NOTITLE/2026 | 17.08.2026" in body
+    assert "\n9,99\n" in body
+    assert " | 9,99" not in body.split("---", 1)[0]
