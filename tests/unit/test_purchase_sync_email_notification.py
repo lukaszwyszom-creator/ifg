@@ -676,8 +676,14 @@ def test_one_new_invoice_renders_informal_mail(mock_send, mock_settings, db_sess
     assert "Masz nowe zakupki na fakturę!" in body
     assert "Masz 1 nowe zakupki" not in body
     assert "Oto one!" in body
+    assert body.count("Małgosiu!") == 1
     assert (
-        "Alsendo spółka z ograniczoną odpowiedzialnością | 38485/8/AP/2026 | "
+        "1. Alsendo spółka z ograniczoną odpowiedzialnością | Przesyłka kurierska | "
+        "17,49 zł |"
+    ) in body
+    assert "Razem faktur 1 na kwotę 17,49 zł, poniżej dane do przelewów:" in body
+    assert (
+        "1. Alsendo spółka z ograniczoną odpowiedzialnością | 38485/8/AP/2026 | "
         "17.08.2026 | Przesyłka kurierska"
     ) in body
     assert "Kwota do zapłaty (skopiuj paluszkiem)" in body
@@ -728,9 +734,13 @@ def test_several_new_invoices_listed_with_sum(mock_send, mock_settings, db_sessi
     body = _send_body(mock_send)
     assert "Masz 3 nowe zakupki na fakturę!" in body
     assert "o godzinie 08:00" in body
-    assert "Dostawca A | FV/A/2026 | 17.08.2026 | Pozycja A" in body
-    assert "Dostawca B | FV/B/2026 | 16.08.2026 | Pozycja B1 (+ 2 poz.)" in body
-    assert "Dostawca C | FV/C/2026 | 15.08.2026 | Pozycja C" in body
+    assert "1. Dostawca A | Pozycja A | 10,00 zł |" in body
+    assert "2. Dostawca B | Pozycja B1 (+ 2 poz.) | 20,50 zł |" in body
+    assert "3. Dostawca C | Pozycja C | 5,00 zł |" in body
+    assert "Razem faktur 3 na kwotę 35,50 zł, poniżej dane do przelewów:" in body
+    assert "1. Dostawca A | FV/A/2026 | 17.08.2026 | Pozycja A" in body
+    assert "2. Dostawca B | FV/B/2026 | 16.08.2026 | Pozycja B1 (+ 2 poz.)" in body
+    assert "3. Dostawca C | FV/C/2026 | 15.08.2026 | Pozycja C" in body
     assert "Pozycja B2" not in body
     assert "\n10,00\n" in body
     assert "\n20,50\n" in body
@@ -776,6 +786,7 @@ def test_invoice_without_item_title_omits_dash(mock_send, mock_settings, db_sess
     finished = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
     _enqueue_and_send(db_session, invoice_ids=[inv_id], finished_at=finished)
     body = _send_body(mock_send)
-    assert "Bez pozycji | FV/NOTITLE/2026 | 17.08.2026" in body
+    assert "1. Bez pozycji | — | 9,99 zł |" in body
+    assert "1. Bez pozycji | FV/NOTITLE/2026 | 17.08.2026" in body
     assert "\n9,99\n" in body
-    assert " | 9,99" not in body.split("---", 1)[0]
+    assert "Razem faktur 1 na kwotę 9,99 zł, poniżej dane do przelewów:" in body

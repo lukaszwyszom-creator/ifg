@@ -416,6 +416,10 @@ def test_multiple_invoices_separator_and_long_names(db_session: Session) -> None
     assert "------------------------------------------------------------" in plain
     assert "(+ 1 poz.)" in plain
     assert long_seller.strip() in plain
+    assert plain.startswith("1. ")
+    assert "\n\n2. " in plain
+    assert "1. " in html
+    assert "2. " in html
     assert "border-top:1px solid" in html
     assert "0,00" in plain
 
@@ -447,14 +451,20 @@ def test_notifier_sends_html_and_keeps_header_footer(mock_send, mock_settings, d
     body = kwargs["body_text"]
     html = kwargs["body_html"]
     assert body.startswith("Małgosiu!")
+    assert body.count("Małgosiu!") == 1
     assert "Oto one!" in body
+    assert "Dostawca Testowy | Energia elektryczna | 1245,67 zł | 10.01.2027" in body
+    assert "Razem faktur 1 na kwotę 1245,67 zł, poniżej dane do przelewów:" in body
+    assert "1. Dostawca Testowy | FV/TEST/1 | 27.12.2026 | Energia elektryczna" in body
     assert "Kwota do zapłaty (skopiuj paluszkiem)" in body
     assert FAKE_ACCOUNT in body
     assert "Suma brutto:" in body
     assert "Szczegóły znajdują się w Monitorze KSeF." in body
     assert html.startswith("<!DOCTYPE html>")
+    assert "<strong>Małgosiu!</strong>" in html
     assert FAKE_ACCOUNT in html
     assert "1245,67" in html
+    assert "<strong>1245,67 zł</strong>" in html
     assert kwargs["subject"] == "IFG — nowe faktury zakupowe z KSeF"
 
 
