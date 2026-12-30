@@ -116,6 +116,8 @@ def build_smtp_report(state: SmtpState, transaction: WorkflowTransaction | None 
                 lines=[
                     f"- **Status:** {state.test_result.status.value}",
                     f"- **Sent:** {state.test_result.sent}",
+                    f"- **Dry-run:** {state.test_result.dry_run}",
+                    f"- **Would send:** {state.test_result.would_send}",
                     f"- **Subject:** {state.test_result.subject}",
                     f"- **Message:** {state.test_result.message}",
                 ],

@@ -44,7 +44,12 @@ def build_operator_actions(state: SmtpState) -> list[str]:
     if state.test_result and state.test_result.status == SmtpStageStatus.FAIL:
         actions.append(f"Test mail failed: {state.test_result.message}")
     if not actions:
-        if state.mode == "test" and state.test_result and state.test_result.sent:
+        if state.mode == "test" and state.test_result and state.test_result.dry_run:
+            if state.test_result.would_send:
+                actions.append("Dry-run only — no SMTP connection or mail was sent.")
+            else:
+                actions.append("Dry-run only — configuration would not allow sending.")
+        elif state.mode == "test" and state.test_result and state.test_result.sent:
             actions.append("Verify test mail delivery in recipient inbox.")
         else:
             actions.append("SMTP configuration looks ready — no action required.")

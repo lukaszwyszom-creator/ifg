@@ -18,7 +18,14 @@ from ifg_guardian.plugins.ifg.smtp.config import (
     run_config_checks,
 )
 from ifg_guardian.plugins.ifg.smtp.connectivity import run_connectivity_checks
-from ifg_guardian.plugins.ifg.smtp.models import ConfigCheck, SmtpEnvironment, SmtpStageStatus, SmtpState
+from ifg_guardian.plugins.ifg.smtp.models import (
+    ConfigCheck,
+    ConnectivityCheck,
+    SmtpEnvironment,
+    SmtpStageStatus,
+    SmtpState,
+    TestMailResult,
+)
 from ifg_guardian.plugins.ifg.smtp.remote import env_file_read_script, ssh_probe_script
 from ifg_guardian.plugins.ifg.smtp.report import render_smtp_markdown
 from ifg_guardian.plugins.ifg.smtp.test_send import send_test_mail
@@ -48,6 +55,21 @@ def _get_state(ctx: WorkflowContext) -> SmtpState:
     if state is None:
         raise RuntimeError("smtp workflow not initialized")
     return state
+
+
+def _simulates_mutations(ctx: WorkflowContext) -> bool:
+    return ctx.mode.simulates_mutations
+
+
+def _dry_run_connectivity_checks() -> list[ConnectivityCheck]:
+    skipped = "skipped in dry-run (would probe SMTP; transport not started)"
+    return [
+        ConnectivityCheck("DNS", SmtpStageStatus.PASS, skipped),
+        ConnectivityCheck("TCP", SmtpStageStatus.PASS, skipped),
+        ConnectivityCheck("HELO/EHLO", SmtpStageStatus.PASS, skipped),
+        ConnectivityCheck("STARTTLS", SmtpStageStatus.PASS, skipped),
+        ConnectivityCheck("AUTH", SmtpStageStatus.PASS, skipped),
+    ]
 
 
 class InitStage(_SmtpStage):
@@ -172,6 +194,13 @@ class ConnectivityStage(_SmtpStage):
             state.connectivity_checks = []
             return StageResult(status=StageStatus.FAIL, message="cannot build SMTP config")
 
+        if _simulates_mutations(ctx):
+            state.connectivity_checks = _dry_run_connectivity_checks()
+            return StageResult(
+                status=StageStatus.PASS,
+                message="dry-run: SMTP connectivity simulated; no connection, TLS, or AUTH",
+            )
+
         state.connectivity_checks = run_connectivity_checks(config)
         status = StageStatus.FAIL if state.connectivity_has_fail() else StageStatus.PASS
         return StageResult(status=status, message=f"{len(state.connectivity_checks)} connectivity probe(s)")
@@ -190,14 +219,39 @@ class TestSendStage(_SmtpStage):
         if state.environment == SmtpEnvironment.REMOTE and not state.ssh_ok:
             state.test_result = None
             return StageResult(status=StageStatus.FAIL, message="blocked — SSH failed")
-        if state.config_has_fail() or state.connectivity_has_fail():
-            state.test_result = None
-            return StageResult(status=StageStatus.FAIL, message="blocked — SMTP check failed")
 
+        dry_run = _simulates_mutations(ctx)
         values = ctx.data.get("smtp_env_values", {})
         config = build_smtp_config(values)
-        if config is None or not state.recipients:
-            return StageResult(status=StageStatus.FAIL, message="missing SMTP config or recipients")
+        config_ok = (
+            not state.config_has_fail()
+            and not state.connectivity_has_fail()
+            and config is not None
+            and bool(state.recipients)
+        )
+
+        if dry_run:
+            would_send = config_ok
+            state.test_result = TestMailResult(
+                sent=False,
+                status=SmtpStageStatus.PASS if would_send else SmtpStageStatus.FAIL,
+                message=(
+                    f"dry-run: would send test mail to {len(state.recipients)} recipient(s); transport not started"
+                    if would_send
+                    else "dry-run: would not send — SMTP check failed; transport not started"
+                ),
+                recipients=list(state.recipients),
+                dry_run=True,
+                would_send=would_send,
+            )
+            status = StageStatus.PASS if would_send else StageStatus.FAIL
+            return StageResult(status=status, message=state.test_result.message)
+
+        if not config_ok:
+            state.test_result = None
+            if config is None or not state.recipients:
+                return StageResult(status=StageStatus.FAIL, message="missing SMTP config or recipients")
+            return StageResult(status=StageStatus.FAIL, message="blocked — SMTP check failed")
 
         app_version = (values.get("APP_VERSION") or "0.1.0").strip()
         state.test_result = send_test_mail(
@@ -226,6 +280,8 @@ class SummaryStage(_SmtpStage):
             "connectivity_checks": len(state.connectivity_checks),
             "recipients": len(state.recipients),
             "test_sent": bool(state.test_result and state.test_result.sent),
+            "dry_run": bool(state.test_result and state.test_result.dry_run),
+            "would_send": bool(state.test_result and state.test_result.would_send),
         }
         ctx.transaction.smtp = state.to_dict()
 
