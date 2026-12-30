@@ -432,3 +432,205 @@ class TestRemoteLocalSource:
         assert values["SMTP_HOST"] == "smtp.test"
         missing = tmp_path / "missing.env"
         assert load_smtp_env_local(env_file=missing)[0] == {}
+
+
+def _smtp_test_ctx(*, dry_run: bool, assume_yes: bool = False, env_file: Path | None = None):
+    from ifg_guardian.core.workflow.context import WorkflowContext
+    from ifg_guardian.core.workflow.mode import ExecutionMode
+    from ifg_guardian.core.workflow.state import WorkflowStateMachine
+    from ifg_guardian.core.workflow.transaction import WorkflowTransaction
+    from ifg_guardian.plugins.ifg.smtp.workflow import IFG_SMTP_TEST_WORKFLOW
+
+    mode = ExecutionMode.DRY_RUN if dry_run else ExecutionMode.LIVE
+    transaction = WorkflowTransaction(
+        workflow_id="ifg.smtp.test-dry-run",
+        workflow_type="ifg.smtp.test",
+        plugin="ifg",
+        execution_mode=mode,
+    )
+    ctx = WorkflowContext(
+        root=Path("/tmp"),
+        workflow=IFG_SMTP_TEST_WORKFLOW,
+        transaction=transaction,
+        mode=mode,
+        state_machine=WorkflowStateMachine(),
+    )
+    ctx.data["smtp_mode"] = "test"
+    ctx.data["use_local"] = True
+    ctx.data["assume_yes"] = assume_yes
+    if env_file is not None:
+        ctx.data["env_file"] = str(env_file)
+    return ctx
+
+
+def _prepare_local_test_state(ctx, env_file: Path):
+    from ifg_guardian.plugins.ifg.smtp.stages import ConfigStage, ConnectivityStage, InitStage, PreflightStage
+
+    ctx.data["env_file"] = str(env_file)
+    InitStage().interpret(ctx, _results("init"))
+    PreflightStage().interpret(ctx, _results("preflight"))
+    ConfigStage().interpret(ctx, _results("config"))
+    ConnectivityStage().interpret(ctx, _results("connectivity"))
+    return ctx.data["smtp_state"]
+
+
+class TestSmtpDryRunSafety:
+    def test_dry_run_does_not_call_send_or_transport(self, tmp_path):
+        from ifg_guardian.plugins.ifg.smtp.stages import TestSendStage
+
+        env_file = tmp_path / ".env.production"
+        env_file.write_text(_env_text(), encoding="utf-8")
+        ctx = _smtp_test_ctx(dry_run=True, env_file=env_file)
+
+        with (
+            patch("ifg_guardian.plugins.ifg.smtp.stages.send_test_mail") as mock_send,
+            patch("ifg_guardian.plugins.ifg.smtp.stages.run_connectivity_checks") as mock_connectivity,
+            patch("ifg_guardian.plugins.ifg.smtp.connectivity.smtplib.SMTP") as mock_smtp,
+            patch("ifg_guardian.plugins.ifg.smtp.connectivity.socket.getaddrinfo") as mock_dns,
+            patch("smtplib.SMTP") as mock_stdlib_smtp,
+        ):
+            state = _prepare_local_test_state(ctx, env_file)
+            result = TestSendStage().interpret(ctx, _results("test_send"))
+
+        mock_send.assert_not_called()
+        mock_connectivity.assert_not_called()
+        mock_smtp.assert_not_called()
+        mock_dns.assert_not_called()
+        mock_stdlib_smtp.assert_not_called()
+        assert result.status.value == "pass"
+        assert state.test_result is not None
+        assert state.test_result.dry_run is True
+        assert state.test_result.sent is False
+        assert state.test_result.would_send is True
+        assert "dry-run" in state.test_result.message
+        assert "sent" not in state.test_result.message
+
+    def test_dry_run_bad_config_does_not_send(self, tmp_path):
+        from ifg_guardian.plugins.ifg.smtp.stages import TestSendStage
+
+        env_file = tmp_path / ".env.production"
+        env_file.write_text(_env_text(SMTP_HOST=""), encoding="utf-8")
+        ctx = _smtp_test_ctx(dry_run=True, env_file=env_file)
+
+        with (
+            patch("ifg_guardian.plugins.ifg.smtp.stages.send_test_mail") as mock_send,
+            patch("ifg_guardian.plugins.ifg.smtp.stages.run_connectivity_checks") as mock_connectivity,
+            patch("smtplib.SMTP") as mock_stdlib_smtp,
+        ):
+            state = _prepare_local_test_state(ctx, env_file)
+            result = TestSendStage().interpret(ctx, _results("test_send"))
+
+        mock_send.assert_not_called()
+        mock_connectivity.assert_not_called()
+        mock_stdlib_smtp.assert_not_called()
+        assert result.status.value == "fail"
+        assert state.test_result is not None
+        assert state.test_result.sent is False
+        assert state.test_result.dry_run is True
+        assert state.test_result.would_send is False
+
+    def test_live_mode_uses_mocked_transport(self, tmp_path):
+        from ifg_guardian.plugins.ifg.smtp.stages import TestSendStage
+
+        env_file = tmp_path / ".env.production"
+        env_file.write_text(_env_text(), encoding="utf-8")
+        ctx = _smtp_test_ctx(dry_run=False, assume_yes=True, env_file=env_file)
+        mocked_checks = [
+            ConnectivityCheck("DNS", SmtpStageStatus.PASS, "resolved"),
+            ConnectivityCheck("TCP", SmtpStageStatus.PASS, "connected"),
+        ]
+
+        with (
+            patch(
+                "ifg_guardian.plugins.ifg.smtp.stages.run_connectivity_checks",
+                return_value=mocked_checks,
+            ) as mock_connectivity,
+            patch("ifg_guardian.plugins.ifg.smtp.stages.send_test_mail") as mock_send,
+        ):
+            mock_send.return_value = TestMailResult(
+                sent=True,
+                status=SmtpStageStatus.PASS,
+                message="test mail sent to 2 recipient(s)",
+                recipients=["ops@firma.pl", "ksiegowosc@firma.pl"],
+            )
+            state = _prepare_local_test_state(ctx, env_file)
+            result = TestSendStage().interpret(ctx, _results("test_send"))
+
+        mock_connectivity.assert_called_once()
+        mock_send.assert_called_once()
+        assert result.status.value == "pass"
+        assert state.test_result is not None
+        assert state.test_result.sent is True
+        assert state.test_result.dry_run is False
+
+    def test_live_without_yes_is_blocked(self):
+        from ifg_guardian.modules.ifg_smtp import execute_ifg_smtp
+
+        with pytest.raises(RuntimeError, match="requires --yes"):
+            execute_ifg_smtp(mode="test", dry_run=False, assume_yes=False, use_local=True)
+
+    def test_dry_run_wins_over_yes(self, tmp_path):
+        from ifg_guardian.modules.ifg_smtp import execute_ifg_smtp
+
+        env_file = tmp_path / ".env.production"
+        env_file.write_text(_env_text(), encoding="utf-8")
+        report = tmp_path / "smtp-dry-run.md"
+
+        with (
+            patch("ifg_guardian.plugins.ifg.smtp.stages.send_test_mail") as mock_send,
+            patch("ifg_guardian.plugins.ifg.smtp.stages.run_connectivity_checks") as mock_connectivity,
+            patch("ifg_guardian.plugins.ifg.smtp.connectivity.smtplib.SMTP") as mock_smtp,
+            patch("smtplib.SMTP") as mock_stdlib_smtp,
+            patch("socket.getaddrinfo") as mock_dns,
+        ):
+            ctx = execute_ifg_smtp(
+                mode="test",
+                dry_run=True,
+                assume_yes=True,
+                use_local=True,
+                env_file=env_file,
+                report_path=report,
+                output_format="none",
+                progress_enabled=False,
+            )
+
+        mock_send.assert_not_called()
+        mock_connectivity.assert_not_called()
+        mock_smtp.assert_not_called()
+        mock_stdlib_smtp.assert_not_called()
+        mock_dns.assert_not_called()
+        state = ctx.transaction.smtp
+        assert state["test_result"]["dry_run"] is True
+        assert state["test_result"]["sent"] is False
+        assert state["test_result"]["would_send"] is True
+        assert ctx.transaction.execution_mode.value == "DRY_RUN"
+
+    def test_cli_allows_yes_and_dry_run_together(self):
+        from ifg_guardian.cli import build_parser
+
+        parser = build_parser()
+        args = parser.parse_args(["ifg", "smtp", "test", "--yes", "--dry-run", "--local"])
+        assert args.yes is True
+        assert args.dry_run is True
+
+    def test_report_shows_dry_run_fields(self):
+        state = SmtpState(
+            mode="test",
+            recipients=["ops@firma.pl"],
+            test_result=TestMailResult(
+                sent=False,
+                status=SmtpStageStatus.PASS,
+                message="dry-run: would send test mail to 1 recipient(s); transport not started",
+                recipients=["ops@firma.pl"],
+                dry_run=True,
+                would_send=True,
+            ),
+        )
+        md = render_smtp_markdown(state)
+        assert "**Dry-run:** True" in md
+        assert "**Would send:** True" in md
+        assert "**Sent:** False" in md
+        payload = state.test_result.to_dict()
+        assert payload["dry_run"] is True
+        assert payload["sent"] is False
+        assert payload["would_send"] is True

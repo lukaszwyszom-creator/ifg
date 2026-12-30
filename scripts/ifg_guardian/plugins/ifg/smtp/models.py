@@ -60,6 +60,8 @@ class TestMailResult:
     message: str
     subject: str = "IFG SMTP Test"
     recipients: list[str] = field(default_factory=list)
+    dry_run: bool = False
+    would_send: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -68,6 +70,8 @@ class TestMailResult:
             "message": self.message,
             "subject": self.subject,
             "recipients": list(self.recipients),
+            "dry_run": self.dry_run,
+            "would_send": self.would_send,
         }
 
 
@@ -117,6 +121,8 @@ class SmtpState:
                 message=test_raw.get("message", ""),
                 subject=test_raw.get("subject", "IFG SMTP Test"),
                 recipients=list(test_raw.get("recipients", [])),
+                dry_run=bool(test_raw.get("dry_run", False)),
+                would_send=bool(test_raw.get("would_send", False)),
             )
         return cls(
             mode=data.get("mode", "check"),
