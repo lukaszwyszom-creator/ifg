@@ -31,8 +31,8 @@ from app.services.purchase_email_payment_fields import (
     summarize_items,
 )
 from app.services.purchase_email_payment_render import (
-    render_invoices_html,
-    render_invoices_plain,
+    render_message_invoices_html,
+    render_message_invoices_plain,
     wrap_email_html,
 )
 from app.services.purchase_notification_pool import load_purchase_notification_pool
@@ -455,7 +455,7 @@ class PurchaseSyncEmailNotifier:
         started = started_local.strftime("%d.%m.%Y %H:%M") if started_local else "—"
         finished = finished_local.strftime("%d.%m.%Y %H:%M") if finished_local else "—"
         hour_label = self._session_hour_label(row.finished_at)
-        invoice_list = render_invoices_plain(invoice_lines)
+        invoice_list = render_message_invoices_plain(invoice_lines)
         total_line = self._format_money(row.gross_sum, "PLN")
         if row.correlation_id == BACKFILL_CORRELATION_ID:
             greeting = (
@@ -509,7 +509,7 @@ class PurchaseSyncEmailNotifier:
         intro = greeting[: greeting.rfind(invoice_list)] if invoice_list in greeting else greeting
         greeting_html = (
             '<div style="font-size:14px;line-height:1.4;margin:0 0 16px 0;">'
-            + "<br/>".join(html.escape(intro).split("\n"))
+            + self._html_intro(intro, self._session_hour_label(row.finished_at))
             + "</div>"
         )
         footer_html = (
@@ -519,9 +519,21 @@ class PurchaseSyncEmailNotifier:
         )
         return wrap_email_html(
             greeting_html=greeting_html,
-            invoices_html=render_invoices_html(invoice_lines),
+            invoices_html=render_message_invoices_html(invoice_lines),
             footer_html=footer_html,
         )
+
+    @staticmethod
+    def _html_intro(intro: str, hour_label: str) -> str:
+        escaped = html.escape(intro)
+        lines = escaped.split("\n")
+        if lines and lines[0] == "Małgosiu!":
+            lines[0] = "<strong>Małgosiu!</strong>"
+        rendered = "<br/>".join(lines)
+        hour = html.escape(hour_label)
+        if hour and hour != "—" and hour in rendered:
+            rendered = rendered.replace(hour, f"<strong>{hour}</strong>", 1)
+        return rendered
 
     def _log_failure(
         self,
